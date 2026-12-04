@@ -352,6 +352,10 @@ def _row_to_datasource(r: tuple) -> dict[str, Any]:
         "row_count": r[6],
         "created_at": r[7],
         "connection": json.loads(r[8]) if len(r) > 8 and r[8] else None,
+        # The ROW's workspace (P1.3/ADR-009): the sealed credential is bound
+        # to it (HKDF salt + AAD) — unsealing must use this value, never a
+        # default. Also keeps re-saves from moving a row between workspaces.
+        "workspace_id": r[9] if len(r) > 9 else None,
     }
 
 

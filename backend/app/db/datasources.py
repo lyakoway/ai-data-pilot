@@ -623,11 +623,39 @@ def _build_uploaded_catalog(meta: dict[str, Any]) -> str:
 
 
 def _build_postgres_url(conn: dict[str, Any]) -> str:
-    """Build a SQLAlchemy URL from connection parameters."""
-    return (
-        f"postgresql+psycopg2://{conn['username']}:{conn['password']}"
-        f"@{conn['host']}:{conn.get('port', 5432)}/{conn['database']}"
-    )
+    """Build a SQLAlchemy URL from connection parameters.
+
+    Built with ``URL.create`` so every component (password included) is
+    percent-encoded: a password containing ``@ : / ? #`` can no longer alter
+    the host/port of the DSN the way raw f-string interpolation did."""
+    from sqlalchemy.engine import URL
+
+    return URL.create(
+        "postgresql+psycopg2",
+        username=conn["username"],
+        password=conn["password"],
+        host=conn["host"],
+        port=int(conn.get("port", 5432)),
+        database=conn["database"],
+    ).render_as_string(hide_password=False)
+
+
+def _open_conn_password(meta: dict[str, Any]) -> str:
+    """Open the sealed credential password (P1.3, ADR-009). Fail-closed:
+    the blob is bound to the ROW's workspace (HKDF salt + AAD) — a meta
+    without one is refused, never defaulted to another workspace; missing
+    KEK, legacy plaintext and a blob sealed elsewhere raise — a raw secret
+    is never returned."""
+    from app.core.crypto import open_password
+    from app.tenancy import require_workspace
+
+    conn = meta.get("connection") or {}
+    blob = conn.get("password") or ""
+    if not blob:
+        return ""
+    ws = meta.get("workspace_id")
+    require_workspace(ws)  # fail-closed: unsealing needs the row's workspace
+    return open_password(ws, blob)
 
 
 def _postgres_engine(meta: dict[str, Any]) -> Engine:
@@ -635,6 +663,9 @@ def _postgres_engine(meta: dict[str, Any]) -> Engine:
 
     Engines are cached per source id so remote connections (cross-network
     TCP+TLS handshake) are reused instead of re-established on every query.
+    The password is decrypted from the sealed blob at engine creation
+    (fail-closed); it lives in the engine's memory until disposal —
+    documented in ADR-009.
     """
     conn = meta.get("connection") or {}
     if not conn.get("host"):
@@ -642,6 +673,7 @@ def _postgres_engine(meta: dict[str, Any]) -> Engine:
     sid = meta.get("id") or conn.get("host")
     eng = _pg_engine_cache.get(sid)
     if eng is None:
+        conn = {**conn, "password": _open_conn_password(meta)}
         eng = create_engine(_build_postgres_url(conn), pool_pre_ping=True, pool_size=2)
         _pg_engine_cache[sid] = eng
     return eng
@@ -785,7 +817,10 @@ def register_postgres(
     """
     try:
         engine = create_engine(
-            f"postgresql+psycopg2://{username}:{password}@{host}:{port}/{database}",
+            _build_postgres_url(
+                {"host": host, "port": port, "database": database,
+                 "username": username, "password": password}
+            ),
             pool_pre_ping=True,
         )
         # Test the connection + introspect in one shot.
@@ -808,8 +843,13 @@ def register_postgres(
     if not tables:
         raise ValueError("Connected, but no tables found in the database.")
 
+    from app.core.crypto import seal_password
+    from app.tenancy import require_workspace
+
+    require_workspace(workspace_id)  # credentials are sealed per workspace
     sid = source_id or f"pg_{uuid.uuid4().hex[:10]}"
-    conn_info = {"host": host, "port": port, "database": database, "username": username, "password": password}
+    conn_info = {"host": host, "port": port, "database": database, "username": username,
+                 "password": seal_password(workspace_id, password)}
     if schema:
         conn_info["schema"] = schema
     meta = {
@@ -855,7 +895,9 @@ def register_env_postgres() -> dict[str, Any] | None:
         return None
     # Parse the URL: postgresql://user:pass@host:port/db
     import re
-    from urllib.parse import urlparse
+    from urllib.parse import unquote, urlparse
+
+    from app.tenancy import DEFAULT_WORKSPACE_ID
 
     parsed = urlparse(url)
     if not parsed.hostname:
@@ -866,9 +908,14 @@ def register_env_postgres() -> dict[str, Any] | None:
             host=parsed.hostname,
             port=parsed.port or 5432,
             database=parsed.path.lstrip("/"),
-            username=parsed.username or "",
-            password=parsed.password or "",
+            # URL components are percent-encoded; the DSN builder re-encodes them.
+            username=unquote(parsed.username or ""),
+            password=unquote(parsed.password or ""),
             source_id="postgres-env",
+            # Deployment-level source → the default workspace (same rule as the
+            # P0.2 backfill of pre-tenancy rows). Without a workspace the
+            # registration is refused fail-closed and would abort startup.
+            workspace_id=DEFAULT_WORKSPACE_ID,
         )
     except ValueError:
         # Connection failed at startup — skip silently (user can add manually later).
@@ -1111,7 +1158,7 @@ def _build_all_uploads_catalog(workspace_id: str | None = None) -> str:
 
 
 def _clickhouse_engine(meta: dict[str, Any]) -> Any:
-    """Create a ClickHouse engine wrapper for a registered source."""
+    """Create a ClickHouse engine wrapper (password decrypted fail-closed)."""
     from app.core.clickhouse_engine import ClickHouseEngine
 
     conn = meta.get("connection") or {}
@@ -1122,7 +1169,7 @@ def _clickhouse_engine(meta: dict[str, Any]) -> Any:
         port=conn.get("port", 8123),
         database=conn.get("database", "default"),
         username=conn.get("username", "default"),
-        password=conn.get("password", ""),
+        password=_open_conn_password(meta),
         secure=conn.get("secure", True),
     )
     return _ch_engine_cache[meta["id"]]
@@ -1181,6 +1228,7 @@ def register_clickhouse(
     password: str = "",
     secure: bool = False,
     source_id: str | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Test the connection, introspect, and register a ClickHouse source."""
     from app.core.clickhouse_engine import ClickHouseEngine
@@ -1199,10 +1247,15 @@ def register_clickhouse(
     if not tables:
         raise ValueError("Connected, but no tables found.")
 
+    from app.core.crypto import seal_password
+    from app.tenancy import require_workspace
+
+    require_workspace(workspace_id)
     sid = source_id or f"ch_{uuid.uuid4().hex[:10]}"
     conn_info = {
         "host": host, "port": port, "database": database,
-        "username": username, "password": password, "secure": secure,
+        "username": username, "password": seal_password(workspace_id, password),
+        "secure": secure,
     }
     meta = {
         "id": sid,

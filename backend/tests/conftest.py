@@ -6,8 +6,13 @@ keys or network are required.
 """
 from __future__ import annotations
 
+import base64
+import os
 from pathlib import Path
 from typing import Any
+
+# P1.3: deterministic test KEK (32 bytes) — never a production key.
+os.environ.setdefault("APP_KEK_V1", base64.b64encode(b"k" * 32).decode())
 
 import pytest
 from sqlalchemy import create_engine

@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, text
 
 from app.agents.atlas import _dialect_note
 from app.db import datasources as ds
+from app.core.crypto import seal_password
 from app.tenancy import DEFAULT_WORKSPACE_ID
 
 
@@ -88,7 +89,8 @@ def _make_pg_meta(sid: str = "pg_test") -> dict:
             "port": 5432,
             "database": "db",
             "username": "user",
-            "password": "SECRET123",
+            # sealed for the default workspace (runtime refuses plaintext)
+            "password": seal_password(DEFAULT_WORKSPACE_ID, "SECRET123"),
         },
     }
 
@@ -98,7 +100,10 @@ def test_pg_source_roundtrip_with_connection(tmp_db):
     ds.app_db.save_datasource(meta, workspace_id=DEFAULT_WORKSPACE_ID)
     fetched = ds.get_source_meta("pg_test", workspace_id=DEFAULT_WORKSPACE_ID)
     assert fetched["kind"] == "postgres"
-    assert fetched["connection"]["password"] == "SECRET123"  # server-side full access
+    # P1.3: the stored value is the SEALED blob; the plaintext never persists.
+    from app.core.crypto import open_password as _op
+    assert fetched["connection"]["password"].startswith("enc:v1:")
+    assert _op(DEFAULT_WORKSPACE_ID, fetched["connection"]["password"]) == "SECRET123"
     assert fetched["connection"]["host"] == "localhost"
 
 
