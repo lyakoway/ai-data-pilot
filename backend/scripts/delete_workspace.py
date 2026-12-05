@@ -7,6 +7,9 @@ feedback → workspaces row (single transaction).
 - DRY RUN by default: reports what WOULD be removed (file counts, row counts).
 - ``--apply`` performs the deletion; idempotent — a second run is a no-op.
 - Refuses to delete ``ws_default`` (the seeded dev workspace) unless --force.
+- ``--apply`` leaves an audit event (P1.4, ADR-010); a dry run leaves none.
+  The event OUTLIVES the workspace: audit_log is append-only and is not in
+  the deletion list below.
 
 Usage (from backend/):
     python scripts/delete_workspace.py --ws ws_alpha            # dry run
@@ -22,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sqlalchemy import text  # noqa: E402
 
+from app import audit  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.core.storage import exports_root, uploads_root  # noqa: E402
 from app.db import app_db  # noqa: E402
@@ -107,10 +111,22 @@ def main() -> None:
             print(f"  already gone: {path}")
 
     # metadata: one transaction, dependency order
-    with eng.begin() as conn:
-        for table, stmt in META_TABLES_ORDER:
-            n = conn.execute(text(stmt), {"ws": ws}).rowcount
-            print(f"  metadata {table:<12}: {n} row(s) deleted")
+    counts: dict[str, int] = {}
+    try:
+        with eng.begin() as conn:
+            for table, stmt in META_TABLES_ORDER:
+                n = conn.execute(text(stmt), {"ws": ws}).rowcount
+                counts[table] = n
+                print(f"  metadata {table:<12}: {n} row(s) deleted")
+    except Exception as e:
+        # the transaction rolled back — the event says so honestly
+        audit.record("workspace.deleted", workspace_id=ws, target_type="workspace", target_id=ws,
+                     status="error", via="cli", error=type(e).__name__, **counts)
+        raise
+    audit.record(
+        "workspace.deleted", workspace_id=ws, target_type="workspace", target_id=ws,
+        via="cli", files={label: count for label, _path, count in file_targets}, **counts,
+    )
     print(f"\nWorkspace {ws!r} deleted. (Re-run is a no-op.)")
 
 

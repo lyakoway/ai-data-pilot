@@ -1,9 +1,16 @@
-"""Data sources API: list, upload (CSV / Excel), PostgreSQL, delete."""
+"""Data sources API: list, upload (CSV / Excel), PostgreSQL, delete.
+
+Every state-changing handler leaves an audit event (P1.4, ADR-010) — refused
+attempts included (``status='denied'``). The audit module is fail-open: a
+failed audit write never changes the response.
+"""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
+from app import audit
+from app.core.crypto import MissingKekError
 from app.tenancy import TenantContext, require_tenant
 
 from app.db import datasources
@@ -12,6 +19,7 @@ router = APIRouter(prefix="/api/datasources", tags=["datasources"])
 
 _ACCEPTED = {".csv", ".xlsx"}
 _MAX_BYTES = 25 * 1024 * 1024  # 25 MB cap on uploaded files
+_KEK_MISSING = "Credential encryption is not configured on this server (APP_KEK_V1)"
 
 
 @router.get("")
@@ -46,7 +54,7 @@ async def upload_file(file: UploadFile = File(...), ctx: TenantContext = Depends
 
     try:
         if name.endswith(".xlsx"):
-            metas = datasources.ingest_xlsx(original_name, raw)
+            metas = datasources.ingest_xlsx(original_name, raw, workspace_id=ctx.workspace_id)
         else:
             # CSV: decode then ingest as a single source.
             try:
@@ -60,6 +68,10 @@ async def upload_file(file: UploadFile = File(...), ctx: TenantContext = Depends
             metas = [meta]
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+
+    for m in metas:
+        audit.record("datasource.created", workspace_id=ctx.workspace_id, user_id=ctx.user,
+                     target_type="datasource", target_id=m["id"], kind=m["kind"])
 
     return {
         "sources": [_source_summary(m) for m in metas],
@@ -84,9 +96,16 @@ def delete_datasource(source_id: str, ctx: TenantContext = Depends(require_tenan
     try:
         datasources.delete_source(source_id, ctx.workspace_id)
     except KeyError as e:
+        # Unknown and foreign ids are deliberately indistinguishable (404 for
+        # both) — for the audit log both mean "not found in THIS workspace".
+        audit.record("datasource.deleted", workspace_id=ctx.workspace_id, user_id=ctx.user,
+                     target_type="datasource", target_id=source_id, status="denied",
+                     reason="not_found_in_workspace")
         raise HTTPException(404, str(e)) from e
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+    audit.record("datasource.deleted", workspace_id=ctx.workspace_id, user_id=ctx.user,
+                 target_type="datasource", target_id=source_id)
     return {"ok": True}
 
 
@@ -104,6 +123,18 @@ class PostgresConnection(BaseModel):
     password: str
 
 
+def _audit_registration(ctx: TenantContext, kind: str, meta: dict | None = None,
+                        *, error: str | None = None) -> None:
+    """datasource.created — success, or the fail-closed refusal to store a
+    credential without a KEK (ADR-009). The password is never in the event."""
+    if meta is not None:
+        audit.record("datasource.created", workspace_id=ctx.workspace_id, user_id=ctx.user,
+                     target_type="datasource", target_id=meta["id"], kind=kind)
+        return
+    audit.record("datasource.created", workspace_id=ctx.workspace_id, user_id=ctx.user,
+                 target_type="datasource", status="error", kind=kind, reason=error)
+
+
 @router.post("/postgres")
 def add_postgres(body: PostgresConnection, ctx: TenantContext = Depends(require_tenant)) -> dict:
     """Register a PostgreSQL source: test connection → introspect → save."""
@@ -117,8 +148,14 @@ def add_postgres(body: PostgresConnection, ctx: TenantContext = Depends(require_
             password=body.password,
             workspace_id=ctx.workspace_id,
         )
+    except MissingKekError:
+        # Fail-closed by design (ADR-009): the credential is never stored
+        # without a key — answer honestly instead of an unhandled 500.
+        _audit_registration(ctx, "postgres", error="kek_missing")
+        raise HTTPException(status_code=503, detail=_KEK_MISSING) from None
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+    _audit_registration(ctx, "postgres", meta)
     return {
         "id": meta["id"],
         "name": meta["name"],
@@ -152,8 +189,12 @@ def add_clickhouse(body: ClickHouseConnection, ctx: TenantContext = Depends(requ
             secure=body.secure,
             workspace_id=ctx.workspace_id,
         )
+    except MissingKekError:
+        _audit_registration(ctx, "clickhouse", error="kek_missing")
+        raise HTTPException(status_code=503, detail=_KEK_MISSING) from None
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+    _audit_registration(ctx, "clickhouse", meta)
     return {
         "id": meta["id"],
         "name": meta["name"],

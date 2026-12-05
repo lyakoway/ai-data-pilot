@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
+from app import audit
 from app.agents.doc import run_doc_streaming
 from app.agents.atlas import run_atlas_streaming
 from app.agents.router import route_agent
@@ -16,6 +17,47 @@ from app.schemas.dto import ChatRequest, ChatResponse
 from app.tenancy import TenantContext, require_tenant
 
 router = APIRouter(prefix="/api", tags=["chat"])
+
+
+def _audit_chat(ctx: TenantContext, data: dict[str, Any], datasource_id: str | None,
+                t_start: float, *, stream: bool) -> None:
+    """Persist the audit event of a finished chat turn (P1.4, ADR-010). Never
+    raises: the response must not depend on the audit log. Records the agent,
+    the outcome, timing and the resolved data source — never the prompt, the
+    answer or the SQL."""
+    try:
+        final = str(data.get("status") or "error")
+        failed = final == "error"
+        audit.record(
+            "chat.error" if failed else "chat.completed",
+            workspace_id=ctx.workspace_id, user_id=ctx.user,
+            target_type="agent", target_id=str(data.get("agent") or "unknown"),
+            status="error" if failed else "ok",
+            final_status=final,
+            duration_ms=timing_ms(t_start),
+            iterations=len(data.get("steps") or []),
+            datasource_id=datasource_id,
+            stream=stream,
+            origin=ctx.origin,
+        )
+    except Exception:  # noqa: BLE001 — audit must never break the response
+        pass
+
+
+def _audit_chat_failure(ctx: TenantContext, agent: str, datasource_id: str | None,
+                        t_start: float, exc: BaseException, *, stream: bool) -> None:
+    """The turn never produced a response. Records the exception TYPE only —
+    its message may quote user content."""
+    try:
+        audit.record(
+            "chat.error", workspace_id=ctx.workspace_id, user_id=ctx.user,
+            target_type="agent", target_id=str(agent or "unknown"), status="error",
+            final_status="exception", error=type(exc).__name__,
+            duration_ms=timing_ms(t_start), datasource_id=datasource_id,
+            stream=stream, origin=ctx.origin,
+        )
+    except Exception:  # noqa: BLE001
+        pass
 
 
 async def _resolve_agent(body: ChatRequest, msg: str) -> tuple[str, dict[str, Any] | None]:
@@ -129,43 +171,49 @@ async def chat(body: ChatRequest, ctx: TenantContext = Depends(require_tenant)) 
         raise HTTPException(400, "Empty message")
 
     t_start = time.perf_counter()
-    with obs_trace("chat", metadata={"agent_requested": body.agent, "model": body.model}) as trace:
-        with obs_span("agent_router", metadata={"question": redact(msg, capture=True)}) as sp:
-            agent, router_step = await _resolve_agent(body, msg)
-            sp.set_metadata("decision", agent)
-        ds_id = None
-        with obs_span("source_router") as sp:
-            ds_id, ds_step = await _resolve_datasource(body, agent, msg, ctx)
-            sp.set_metadata("decision", ds_id)
-        if ds_step is not None and ds_step.get("detail", {}).get("denied"):
-            # P0.2: the requested datasource does not belong to this
-            # workspace — honest refusal, no fallback, no agent run.
-            data = {
-                "agent": agent, "status": "error", "warnings": [],
-                "steps": [ds_step], "answer": ds_step["summary"],
-                "sql": None, "explanation": None, "columns": [], "rows": [],
-                "row_count": 0, "chart": None, "excel_url": None,
-                "tables_used": [], "insights": {}, "suggestions": [],
-            }
-        else:
-            data = await _run_agent(body, msg, agent, datasource_id=ds_id, workspace_id=ctx.workspace_id)
-        if ds_step is not None:
-            data.setdefault("steps", []).insert(0, ds_step)
-        if router_step is not None:
-            data.setdefault("steps", []).insert(0, router_step)
-        trace.set_output({
-            "status": data.get("status"),
-            "agent": data.get("agent"),
-            "answer": redact(data.get("answer") or "", capture=True),
-        })
-        trace.set_metadata({
-            "duration_ms": timing_ms(t_start),
-            "final_status": data.get("status"),
-            "iterations": len(data.get("steps") or []),
-            "sql_repairs": sum(1 for s in (data.get("steps") or [])
-                               if s.get("tool") == "database_query") - 1 if agent == "atlas" else 0,
-        })
-        mark_status(trace, data.get("status") != "error", str(data.get("status")))
+    ds_id: str | None = None
+    try:
+        with obs_trace("chat", metadata={"agent_requested": body.agent, "model": body.model}) as trace:
+            with obs_span("agent_router", metadata={"question": redact(msg, capture=True)}) as sp:
+                agent, router_step = await _resolve_agent(body, msg)
+                sp.set_metadata("decision", agent)
+            with obs_span("source_router") as sp:
+                ds_id, ds_step = await _resolve_datasource(body, agent, msg, ctx)
+                sp.set_metadata("decision", ds_id)
+            if ds_step is not None and ds_step.get("detail", {}).get("denied"):
+                # P0.2: the requested datasource does not belong to this
+                # workspace — honest refusal, no fallback, no agent run.
+                data = {
+                    "agent": agent, "status": "error", "warnings": [],
+                    "steps": [ds_step], "answer": ds_step["summary"],
+                    "sql": None, "explanation": None, "columns": [], "rows": [],
+                    "row_count": 0, "chart": None, "excel_url": None,
+                    "tables_used": [], "insights": {}, "suggestions": [],
+                }
+            else:
+                data = await _run_agent(body, msg, agent, datasource_id=ds_id, workspace_id=ctx.workspace_id)
+            if ds_step is not None:
+                data.setdefault("steps", []).insert(0, ds_step)
+            if router_step is not None:
+                data.setdefault("steps", []).insert(0, router_step)
+            trace.set_output({
+                "status": data.get("status"),
+                "agent": data.get("agent"),
+                "answer": redact(data.get("answer") or "", capture=True),
+            })
+            trace.set_metadata({
+                "duration_ms": timing_ms(t_start),
+                "final_status": data.get("status"),
+                "iterations": len(data.get("steps") or []),
+                "sql_repairs": sum(1 for s in (data.get("steps") or [])
+                                   if s.get("tool") == "database_query") - 1 if agent == "atlas" else 0,
+            })
+            mark_status(trace, data.get("status") != "error", str(data.get("status")))
+        # off the event loop: a busy SQLite writer must not stall other requests
+        await asyncio.to_thread(_audit_chat, ctx, data, ds_id, t_start, stream=False)
+    except Exception as e:  # noqa: BLE001 — leave a trace, then let the server handler run
+        _audit_chat_failure(ctx, body.agent, ds_id, t_start, e, stream=False)
+        raise
     return ChatResponse(**data)
 
 
@@ -190,6 +238,7 @@ async def chat_stream(body: ChatRequest, ctx: TenantContext = Depends(require_te
 
     async def runner() -> None:
         t_start = time.perf_counter()
+        ds_id: str | None = None
         with obs_trace("chat_stream", metadata={"agent_requested": body.agent, "model": body.model}) as trace:
             try:
                 with obs_span("agent_router", metadata={"question": redact(msg, capture=True)}) as sp:
@@ -223,10 +272,14 @@ async def chat_stream(body: ChatRequest, ctx: TenantContext = Depends(require_te
                     "iterations": len(data.get("steps") or []),
                 })
                 mark_status(trace, data.get("status") != "error", str(data.get("status")))
+                # before 'done' so the trail exists once the client has the answer;
+                # off the event loop (see /chat)
+                await asyncio.to_thread(_audit_chat, ctx, data, ds_id, t_start, stream=True)
                 await queue.put(("done", data))
             except Exception as e:  # noqa: BLE001 — surface any failure to the client
                 trace.set_metadata({"final_status": "exception", "duration_ms": timing_ms(t_start)})
                 mark_status(trace, False, "exception")
+                _audit_chat_failure(ctx, body.agent, ds_id, t_start, e, stream=True)
                 await queue.put(("error", {"message": str(e)}))
 
     async def event_stream():

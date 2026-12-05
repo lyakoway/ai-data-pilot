@@ -52,13 +52,14 @@ Golden sets v1/v2 + `eval_sql_full.py` **импортирует внутренн
 |---|---|---|---|
 | G1 | ~~**CORS `allow_origins + ["*"]`**~~ **ЗАКРЫТО (Stage 7, P0.1)** | `app/main.py` | wildcard убран; явный allowlist; production-валидация fail-fast; 16 тестов (`tests/test_cors.py`) |
 | G2 | **app.db = SQLite** (файл) | `app/config.py:32` | нет RLS, один writer, нет конкурентных тенантов |
-| G3 | **Пароли datasource в открытом виде**, интерполируются в DSN | `app/db/datasources.py:529,688,712` | утечка БД = утечка credentials клиентов |
-| G4 | **RAG-корпус глобальный**: `get_chunks_for_search` берёт ВСЕ чанки без фильтра владельца | `app/db/app_db.py:475-481` | прямой cross-tenant leak документов |
+| G3 | ~~**Пароли datasource в открытом виде**, интерполируются в DSN~~ **ЗАКРЫТО (P1.3, ADR-009)** | `app/core/crypto.py`, `app/db/datasources.py` | было: утечка БД = утечка credentials клиентов. Стало: AES-256-GCM envelope (KEK из env, DEK per workspace, AAD `ws:field`), fail-closed без ключа; DSN через `URL.create` (пароль percent-encoded); `tests/test_credentials_crypto.py` (24) |
+| G4 | ~~**RAG-корпус глобальный**: `get_chunks_for_search` берёт ВСЕ чанки без фильтра владельца~~ **ЗАКРЫТО (Stage 7, P0.2)** | `app/db/app_db.py` | было: прямой cross-tenant leak документов. Стало: `WHERE d.workspace_id = :ws`, fail-closed без workspace; `tests/test_tenancy.py::test_rag_retrieval_never_crosses_workspaces` |
 | G5 | **Аутентификации нет** — единое пространство; datasource id доступен любому | вся API-слой | нет изоляции по построению |
 | G6 | **Rate limiting нет** (наш 429-опыт: free-эндпоинт падает при конкурентности 5) | grep — middleware отсутствует | один тенант исчерпывает общий лимит провайдера |
 | G7 | **История запросов не сохраняется** (нет chat_history) | `app/db/app_db.py` | продуктовая фича SaaS отсутствует |
 | G8 | Квоты только глобальные (upload 25 MB/50k строк) | `documents.py:18` | нет per-tenant лимитов |
 | G9 | Upload-пайплайн (parse→chunk→embed) синхронный в запросе | `documents.py` | длинные задачи блокируют воркер |
+| G10 | ~~**Audit trail отсутствует**: таблицы аудита нет, весь logging — 2 строки в stderr~~ **ЗАКРЫТО (P1.4, ADR-010)**. *Строка добавлена аудитом P1.4 (2026-12); в задании P1.4 пробел назван «G4» — не путать с RAG-корпусом выше* | `app/audit.py` (было — негде) | было: удаление datasource не оставляло ни одного персистентного следа (воспроизведено выполнением) — расследование инцидентов и ответ «кто/когда» невозможны. Стало: `audit_log` append-only (3 триггера), tenant-scoped, без секретов и содержимого; `tests/test_audit.py` |
 
 ## 3. Что уже хорошо (не трогать)
 

@@ -115,6 +115,11 @@ LangGraph НЕ заменяет authn/authz/изоляцию (они в пери
 | **P2b** | Dashboard | Sources/History/Usage/ страницы | e2e-сценарии ручные |
 | **P3** | Billing, HITL SQL-approval, per-tenant CH provisioning | после стабильного metering | — |
 
+**Статус строки P0 (2026-12).** Сделано: CORS-фикс (G1, P0.1); `workspace_id`
++ ownership-check источников (G5, P0.2); RAG workspace-фильтр (G4, P0.2);
+envelope-шифрование credentials (G3, P1.3, ADR-009); `audit_log` append-only
+(P1.4, ADR-010). Не сделано: перенос app.db на PostgreSQL + RLS (G2, ADR-003).
+
 ## 6. Риски и нерешённые вопросы
 
 1. Миграция SQLite→Postgres для существующих self-host пользователей —

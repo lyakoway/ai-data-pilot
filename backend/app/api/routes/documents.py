@@ -1,4 +1,8 @@
-"""Document endpoints: upload, list, file download, delete."""
+"""Document endpoints: upload, list, file download, delete.
+
+Uploads and deletions leave an audit event (P1.4, ADR-010): refused attempts
+included (``status='denied'``), and never a filename — only the extension.
+"""
 from __future__ import annotations
 
 import shutil
@@ -8,6 +12,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, File, UploadFile
 
+from app import audit
 from app.tenancy import TenantContext, require_tenant
 from fastapi.responses import FileResponse
 
@@ -123,6 +128,13 @@ async def upload_document(file: UploadFile = File(...), ctx: TenantContext = Dep
         dest.unlink(missing_ok=True)
 
     app_db.save_document(doc, ctx.workspace_id)
+    audit.record(
+        "document.uploaded", workspace_id=ctx.workspace_id, user_id=ctx.user,
+        target_type="document", target_id=doc_id,
+        status="ok" if doc["status"] == "ready" else "error",
+        ext=ext, size_bytes=doc["size_bytes"], page_count=doc["page_count"],
+        chunk_count=doc["chunk_count"],
+    )
     return doc
 
 
@@ -153,6 +165,10 @@ def delete_document(document_id: str, ctx: TenantContext = Depends(require_tenan
     # Ownership FIRST: a foreign document id never deletes anything.
     doc = app_db.get_document(document_id, ctx.workspace_id)
     if not doc:
+        # unknown and foreign ids are deliberately indistinguishable (404)
+        audit.record("document.deleted", workspace_id=ctx.workspace_id, user_id=ctx.user,
+                     target_type="document", target_id=document_id, status="denied",
+                     reason="not_found_in_workspace")
         raise HTTPException(404, "Документ не найден")
     ext = Path(doc["filename"]).suffix.lower()
     try:
@@ -168,4 +184,6 @@ def delete_document(document_id: str, ctx: TenantContext = Depends(require_tenan
         except Exception:  # noqa: BLE001
             pass
     app_db.delete_document_row(document_id, ctx.workspace_id)
+    audit.record("document.deleted", workspace_id=ctx.workspace_id, user_id=ctx.user,
+                 target_type="document", target_id=document_id, ext=ext)
     return {"ok": True}

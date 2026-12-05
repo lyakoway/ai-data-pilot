@@ -9,6 +9,9 @@ Three tables:
   - feedback    : 👍/👎 ratings on answers (previously UI-only)
 
 The ``ridego`` built-in data source is registered on first init.
+
+The append-only ``audit_log`` (P1.4, ADR-010) is owned by ``app/audit.py``;
+this module only executes its DDL here, so the whole schema lives in one init.
 """
 from __future__ import annotations
 
@@ -192,6 +195,13 @@ def _init_db(engine: Engine) -> None:
                         "created_at": now,
                     },
                 )
+        # P1.4 append-only audit log (ADR-010). Kept apart from the DDL string
+        # above on purpose: trigger bodies contain ';' inside BEGIN…END and
+        # cannot survive that string's split-on-';'.
+        from app.audit import DDL_STATEMENTS
+
+        for stmt in DDL_STATEMENTS:
+            conn.execute(text(stmt))
 
 
 def workspace_exists(workspace_id: str) -> bool:

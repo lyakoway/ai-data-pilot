@@ -44,7 +44,7 @@ Tenant: X-Workspace-Id → TenantContext → workspace_id on every row,
 
 ```bash
 ./dev.sh                    # UI :5173, API :8001 — offline demo works with no keys
-cd backend && pytest -q     # 317 tests, no API keys, ~2.5 min
+cd backend && pytest -q     # 361 tests, no API keys, ~2.5 min
 ```
 
 Golden-set evaluation (requires a provider key in `backend/.env`):
@@ -91,6 +91,14 @@ self-hosted inference performance.
 - Tenant layer: fail-closed — missing workspace ⇒ refusal, never global
   access; foreign resource ids ⇒ 404 before any filesystem/DB access;
   path traversal rejected at a validated storage boundary.
+- Credentials: datasource passwords are never stored or read as plaintext —
+  AES-256-GCM envelope, DEK per workspace, AAD `ws:field` ([ADR-009](
+  docs/ADR-009-envelope-encryption.md)). No KEK ⇒ error, never a fallback.
+- Audit trail: every action that changes tenant data leaves an append-only
+  row — refused attempts included (`status='denied'`). INSERT-only is enforced
+  by the schema (SQLite triggers), writes are fail-open, and no secret,
+  filename, prompt or answer can end up in the log ([ADR-010](
+  docs/ADR-010-append-only-audit-log.md)).
 - Observability: Langfuse adapter, redaction by default (sha256+length),
   `SafeObservation` — instrumentation can never break a request.
 
@@ -105,6 +113,9 @@ re-entry criteria ·
 SQL isolation now, RLS later ·
 [ADR-008](docs/ADR-008-exports-scoping.md) workspace-scoped exports +
 delete_workspace ·
+[ADR-009](docs/ADR-009-envelope-encryption.md) envelope encryption of
+datasource credentials ·
+[ADR-010](docs/ADR-010-append-only-audit-log.md) append-only audit log ·
 [all ADRs](docs/) (004–006: data isolation, background jobs, authn)
 
 ## What's not verified (honest list)
@@ -123,7 +134,15 @@ delete_workspace ·
 - **RAG judge calibration** — unstable between runs (1/3…3/3); paired deltas
   are the trustworthy signal, absolute faithfulness scores are not.
 - **Authentication/billing** — not implemented (P1); the workspace header is
-  a dev mechanism, production refuses it without authn.
+  a dev mechanism, production refuses it without authn — so audit rows carry
+  no `user_id` yet.
+- **Audit log hardening** — append-only holds against SQL from any
+  connection, but the owner of the DB file can drop the triggers (SQLite has
+  no roles) and there is no tamper-evidence chain yet; reads, scenario and
+  feedback CRUD and client-aborted SSE streams are not audited; retention is
+  unbounded.
+- **KEK management** — the master key lives in env, not a KMS; rotation is a
+  scripted manual operation, never rehearsed on a real deployment.
 - Production deployment of this codebase — none; the HF demo runs the
   offline mode.
 
@@ -131,5 +150,5 @@ delete_workspace ·
 
 Python 3.13, FastAPI, SQLAlchemy 2, pydantic; React 19 + Vite; SQLite
 (app metadata + per-workspace analytics) / PostgreSQL / ClickHouse sources;
-Z.ai (default) / OpenAI / Anthropic / Ollama providers; pytest 317;
+Z.ai (default) / OpenAI / Anthropic / Ollama providers; pytest 361;
 Docker multi-stage with an embedded demo PostgreSQL.

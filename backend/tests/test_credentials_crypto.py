@@ -109,13 +109,18 @@ class _FakePgEngine:
 
 
 def _fake_pg(monkeypatch) -> list[str]:
-    """Replace ``create_engine`` in the datasources module; returns the list
-    that collects every DSN the module builds."""
+    """Intercept ``create_engine`` in the datasources module for PostgreSQL
+    DSNs ONLY — uploaded CSV/Excel tables still get their real SQLite engines
+    through the same module-global function. Returns the list that collects
+    every PostgreSQL DSN the module builds."""
     captured: list[str] = []
+    real_create_engine = ds.create_engine
 
     def _create(url, **kw):
-        captured.append(str(url))
-        return _FakePgEngine()
+        if str(url).startswith("postgresql"):
+            captured.append(str(url))
+            return _FakePgEngine()
+        return real_create_engine(url, **kw)
 
     monkeypatch.setattr(ds, "create_engine", _create)
     return captured

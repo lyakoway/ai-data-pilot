@@ -25,9 +25,11 @@ data isolation, full evaluation loop and LLM observability.
               │ workspaces/datasources/     │ │ data/csv_db/<ws>.db (P0.4)│
               │ documents/chunks/scenarios/ │ │ + uploads/<ws>/ (P0.3)    │
               │ feedback — workspace_id     │ │ + exports/<ws>/ (P1.1)    │
-              └─────────────────────────────┘ └───────────────────────────┘
+              │ audit_log — append-only    │ └───────────────────────────┘
+              └─────────────────────────────┘
                                          │
-              external DBs: PostgreSQL / ClickHouse (user-registered)
+              external DBs: PostgreSQL / ClickHouse (user-registered,
+                           credentials envelope-encrypted at rest, P1.3)
               LLM providers: Z.ai (default) / OpenAI / Anthropic / Ollama
               observability: Langfuse adapter (opt-in, fail-safe)
 ```
@@ -42,6 +44,8 @@ data isolation, full evaluation loop and LLM observability.
 | Tenant layer | `backend/app/tenancy.py` | `TenantContext` from `X-Workspace-Id` (dev) — fail-closed: no workspace ⇒ refusal, never global access |
 | Storage boundary | `backend/app/core/storage.py` | ALL upload/export paths built only from validated components (doc-id 12-hex, ws-id regex, ext whitelist) |
 | Data layer | `backend/app/db/` | app metadata (SQLite → PostgreSQL per ADR-003) + per-workspace analytics files |
+| Credentials | `backend/app/core/crypto.py` | AES-256-GCM envelope: KEK from env, DEK per workspace (HKDF), AAD `ws:field`, fresh nonce per seal; fail-closed — no KEK ⇒ error, never plaintext (ADR-009) |
+| Audit log | `backend/app/audit.py` | `audit_log` is INSERT-only **by schema** (3 SQLite triggers), tenant-scoped, no secrets/content by construction; writes fail-open (ADR-010) |
 | Observability | `backend/app/observability/adapter.py` | only module importing langfuse; `SafeObservation` wrapper — instrumentation can never break a request; redaction by default (sha256+length) |
 | Evaluation | `backend/scripts/` | golden sets (SQL v1/v2, RAG 24-case chunk-level, routing), Wilson-CI compare, regression gate, error taxonomy |
 
@@ -64,6 +68,8 @@ data isolation, full evaluation loop and LLM observability.
 | Analytics SQL | **physical**: `csv_db/<ws>.db` per workspace — a foreign table name cannot even resolve (`no such table`) | permanent regression test (fails pre-fix, verified via git worktree) |
 | Exports | `exports/<ws>/`, name-as-id | cross-tenant regression |
 | Lifecycle | `delete_workspace` CLI: files → metadata in one transaction; idempotent | partial-failure resume tests |
+| Credentials | sealed per workspace: a blob cannot be opened under another workspace's id or field (HKDF salt + AAD) | cross-tenant AAD tests; startup + register-path tests (fail on the pre-fix defects) |
+| Audit trail | every user/operator action that changes tenant data leaves an append-only row — refused attempts included (`status='denied'`) | write-point tests; schema tests (UPDATE/DELETE/REPLACE abort) |
 
 Isolation is currently **application-level + per-file physical**; PostgreSQL
 RLS (ADR-003) is the accepted end-state.
@@ -75,11 +81,15 @@ RLS (ADR-003) is the accepted end-state.
 - Foreign resource id → 404/403 before any filesystem or DB access.
 - Runaway SQL → guard timeout (8 s local / 30 s remote) on a worker thread; event loop never blocks.
 - Complex-question loop exhaustion (6 steps) → explicit refusal.
+- Missing KEK → datasource registration refused (503), engine build raises; a credential is never stored or read as plaintext (fail-closed — the opposite trade-off from the line below).
+- Audit write fails → logged and swallowed, the request proceeds (fail-open: an audit outage must not cost the user their work, ADR-010).
 
 ## Known limits (honest)
 
 Authentication is not implemented yet (ADR-006, P1a — tenant context is
-header-based dev mechanism); datasource credentials are stored plaintext
-until P0 encryption; app metadata still on SQLite until the PostgreSQL
-migration; GPU/self-hosted inference never measured (blocked — see
-docs/INFERENCE_BENCHMARK_GPU.md).
+header-based dev mechanism), so audit rows carry no `user_id` until OIDC
+lands; the audit log is append-only against SQL from any connection, but the
+owner of the DB file can still drop its triggers (SQLite has no roles) and
+there is no tamper-evidence chain yet; app metadata still on SQLite until
+the PostgreSQL migration; GPU/self-hosted inference never measured (blocked
+— see docs/INFERENCE_BENCHMARK_GPU.md).

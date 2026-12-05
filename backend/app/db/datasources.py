@@ -646,7 +646,7 @@ def _open_conn_password(meta: dict[str, Any]) -> str:
     without one is refused, never defaulted to another workspace; missing
     KEK, legacy plaintext and a blob sealed elsewhere raise — a raw secret
     is never returned."""
-    from app.core.crypto import open_password
+    from app.core.crypto import DecryptionError, MissingKekError, open_password
     from app.tenancy import require_workspace
 
     conn = meta.get("connection") or {}
@@ -655,7 +655,19 @@ def _open_conn_password(meta: dict[str, Any]) -> str:
         return ""
     ws = meta.get("workspace_id")
     require_workspace(ws)  # fail-closed: unsealing needs the row's workspace
-    return open_password(ws, blob)
+    try:
+        return open_password(ws, blob)
+    except (MissingKekError, DecryptionError) as e:
+        # A failed unseal is a security signal (lost KEK, tampered row) —
+        # leave a trace, then let the fail-closed error propagate (ADR-010).
+        from app import audit
+
+        audit.record(
+            "credentials.unseal_failed", workspace_id=ws,
+            target_type="datasource", target_id=str(meta.get("id") or ""),
+            status="error", error=type(e).__name__,
+        )
+        raise
 
 
 def _postgres_engine(meta: dict[str, Any]) -> Engine:
