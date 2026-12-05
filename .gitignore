@@ -32,3 +32,4 @@ backend/static/
 backend/evaluation_results.json
 latency_benchmark.json
 frontend/public/og-image.png
+context_full.md
