@@ -47,7 +47,6 @@ from app.agents.atlas import (  # noqa: E402
 )
 from app.core.sql_guard import SqlExecutionError, SqlGuardError, SqlTimeoutError  # noqa: E402
 from app.llm.registry import get_provider  # noqa: E402
-from app.tenancy import DEFAULT_WORKSPACE_ID
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 OUT_DIR = BACKEND_DIR / "bench_results"
@@ -236,73 +235,71 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
     elif args.limit:
         cases = cases[: args.limit]
 
-    # Cross-source fixtures (identical to evaluate.py).
-    created: list[str] = []
+    # Cross-source fixtures (identical to evaluate.py) — in the eval-only
+    # workspace, never in the developer's.
     markers: dict[str, str] = {}
+    base.cleanup_fixtures(base.EVAL_WORKSPACE_ID)  # leftovers of an interrupted run
     if any(c.get("prepare") for c in cases):
         preps: dict[str, str] = {}
         for c in cases:
             for prep in c.get("prepare", []):
                 if prep["name"] not in preps:
-                    meta = ingest_csv(prep["name"] + ".csv", prep["csv"], workspace_id=DEFAULT_WORKSPACE_ID)
+                    meta = ingest_csv(prep["name"] + ".csv", prep["csv"], workspace_id=base.EVAL_WORKSPACE_ID)
                     preps[prep["name"]] = meta["table_name"]
-                    created.append(meta["id"])
         markers = {f"{{{{{n}}}}}": t for n, t in preps.items()}
 
     engines = {
-        RIDEGO_SOURCE_ID: (get_schema_catalog(RIDEGO_SOURCE_ID), get_engine_for(RIDEGO_SOURCE_ID)),
-        ALL_UPLOADS_ID: (get_schema_catalog(ALL_UPLOADS_ID), get_engine_for(ALL_UPLOADS_ID)),
+        RIDEGO_SOURCE_ID: (get_schema_catalog(RIDEGO_SOURCE_ID, base.EVAL_WORKSPACE_ID), get_engine_for(RIDEGO_SOURCE_ID, base.EVAL_WORKSPACE_ID)),
+        ALL_UPLOADS_ID: (get_schema_catalog(ALL_UPLOADS_ID, base.EVAL_WORKSPACE_ID), get_engine_for(ALL_UPLOADS_ID, base.EVAL_WORKSPACE_ID)),
     }
 
-    rows_out: list[dict[str, Any]] = []
-    t_suite = time.perf_counter()
-    for i, case in enumerate(cases, 1):
-        ds = ALL_UPLOADS_ID if case.get("prepare") else RIDEGO_SOURCE_ID
-        schema, engine = engines[ds]
-        ref_sql = case["reference_sql"]
-        for marker, table in markers.items():
-            ref_sql = ref_sql.replace(marker, table)
+    try:
+        rows_out: list[dict[str, Any]] = []
+        t_suite = time.perf_counter()
+        for i, case in enumerate(cases, 1):
+            ds = ALL_UPLOADS_ID if case.get("prepare") else RIDEGO_SOURCE_ID
+            schema, engine = engines[ds]
+            ref_sql = case["reference_sql"]
+            for marker, table in markers.items():
+                ref_sql = ref_sql.replace(marker, table)
 
-        row: dict[str, Any] = {
-            "id": case["id"], "category": case["category"], "question": case["question"],
-            "executed": False, "result_match": None, "exact_match": None,
-            "llm_calls": 0, "attempts": 0, "repaired": False,
-            "err_kind": None, "latency_ms": 0, "error": None, "generated_sql": None,
-        }
-        try:
-            expected_cols, expected_rows = base.run_and_normalize(engine, ref_sql)
-            expected_set = base.normalize_rows(expected_rows)
-            run = await run_case(provider, case["question"], schema, engine, ds)
-            actual_set = base.normalize_rows(run["rows"])
-            row.update({
-                "executed": run["executed"],
-                "attempts": run["attempts"],
-                "repaired": run["attempts"] > 1,
-                "llm_calls": run["llm_calls"],
-                "latency_ms": run["latency_ms"],
-                "error": (run["error"] or "")[:160] or None,
-                "err_kind": run["err_kind"],
-                "generated_sql": (run["final_sql"] or "")[:500] or None,
-            })
-            if case.get("check", "result") == "result":
-                row["result_match"] = run["executed"] and actual_set == expected_set
-            if run["final_sql"]:
-                row["exact_match"] = normalize_sql(run["final_sql"]) == normalize_sql(ref_sql)
-            rows_out.append(row)
-            mark = ("MATCH" if row["result_match"] else "diff ") if row["result_match"] is not None else "exec "
-            print(f"  [{i:>2}/{len(cases)}] {'EXEC' if run['executed'] else 'FAIL'} {mark} "
-                  f"calls={run['llm_calls']} {run['latency_ms']:>5}ms {case['id']}", flush=True)
-        except Exception as e:  # noqa: BLE001 — infra failures (SDK timeout, 429, network)
-            row["error"] = f"harness: {str(e)[:160]}"
-            row["err_kind"] = classify_harness_error(str(e))
-            rows_out.append(row)
-            print(f"  [{i:>2}/{len(cases)}] INFRA [{row['err_kind']}] {case['id']}: {str(e)[:80]}", flush=True)
+            row: dict[str, Any] = {
+                "id": case["id"], "category": case["category"], "question": case["question"],
+                "executed": False, "result_match": None, "exact_match": None,
+                "llm_calls": 0, "attempts": 0, "repaired": False,
+                "err_kind": None, "latency_ms": 0, "error": None, "generated_sql": None,
+            }
+            try:
+                expected_cols, expected_rows = base.run_and_normalize(engine, ref_sql)
+                expected_set = base.normalize_rows(expected_rows)
+                run = await run_case(provider, case["question"], schema, engine, ds)
+                actual_set = base.normalize_rows(run["rows"])
+                row.update({
+                    "executed": run["executed"],
+                    "attempts": run["attempts"],
+                    "repaired": run["attempts"] > 1,
+                    "llm_calls": run["llm_calls"],
+                    "latency_ms": run["latency_ms"],
+                    "error": (run["error"] or "")[:160] or None,
+                    "err_kind": run["err_kind"],
+                    "generated_sql": (run["final_sql"] or "")[:500] or None,
+                })
+                if case.get("check", "result") == "result":
+                    row["result_match"] = run["executed"] and actual_set == expected_set
+                if run["final_sql"]:
+                    row["exact_match"] = normalize_sql(run["final_sql"]) == normalize_sql(ref_sql)
+                rows_out.append(row)
+                mark = ("MATCH" if row["result_match"] else "diff ") if row["result_match"] is not None else "exec "
+                print(f"  [{i:>2}/{len(cases)}] {'EXEC' if run['executed'] else 'FAIL'} {mark} "
+                      f"calls={run['llm_calls']} {run['latency_ms']:>5}ms {case['id']}", flush=True)
+            except Exception as e:  # noqa: BLE001 — infra failures (SDK timeout, 429, network)
+                row["error"] = f"harness: {str(e)[:160]}"
+                row["err_kind"] = classify_harness_error(str(e))
+                rows_out.append(row)
+                print(f"  [{i:>2}/{len(cases)}] INFRA [{row['err_kind']}] {case['id']}: {str(e)[:80]}", flush=True)
+    finally:
+        base.cleanup_fixtures(base.EVAL_WORKSPACE_ID)
 
-    for sid in created:
-        try:
-            delete_source(sid)
-        except Exception:  # noqa: BLE001
-            pass
     suite_wall_s = round(time.perf_counter() - t_suite, 1)
 
     # ------- aggregate -------
@@ -336,7 +333,7 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
         }
 
     version = await probe_model_version(args.model)
-    schema_ridego = get_schema_catalog(RIDEGO_SOURCE_ID)
+    schema_ridego = get_schema_catalog(RIDEGO_SOURCE_ID, base.EVAL_WORKSPACE_ID)
     lo, hi = wilson_ci(len(matched), len(checked))
     manifest = {
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),

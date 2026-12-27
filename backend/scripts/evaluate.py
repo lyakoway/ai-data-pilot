@@ -34,10 +34,26 @@ from app.core.sql_guard import SqlExecutionError, SqlGuardError, SqlTimeoutError
 from app.db.datasources import get_engine_for, get_schema_catalog  # noqa: E402
 from app.llm.base import ChatMessage  # noqa: E402
 from app.llm.registry import get_provider  # noqa: E402
-from app.tenancy import DEFAULT_WORKSPACE_ID
 
 GOLDEN_DIR = Path(__file__).resolve().parent.parent / "tests" / "golden"
 RESULTS_PATH = Path(__file__).resolve().parent.parent / "evaluation_results.json"
+
+
+# Workspace that exists only for the lifetime of an eval run: cross-source
+# fixtures live here, never in the developer's ws_default.
+EVAL_WORKSPACE_ID = "ws_eval_fixtures"
+
+
+def cleanup_fixtures(ws: str) -> None:
+    """Drop every datasource row of ``ws`` (delete_source also removes the
+    per-workspace sqlite file once its last table is gone). Idempotent."""
+    from app.db import app_db, datasources
+
+    for s in app_db.list_datasources(ws, include_global=False):
+        try:
+            datasources.delete_source(s["id"], ws)
+        except Exception:  # noqa: BLE001 — cleanup must not kill the run
+            pass
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -127,7 +143,7 @@ def run_and_normalize(engine, sql: str) -> tuple[list[str], list[list[Any]]]:
 async def eval_sql_suite(
     model_id: str, limit: int | None,
 ) -> dict[str, Any]:
-    from app.db.datasources import ALL_UPLOADS_ID, RIDEGO_SOURCE_ID, get_schema_catalog, ingest_csv, get_source_meta, delete_source
+    from app.db.datasources import ALL_UPLOADS_ID, RIDEGO_SOURCE_ID, get_schema_catalog, ingest_csv, get_source_meta
 
     provider = get_provider(model_id)
     if provider.provider == "mock":
@@ -137,76 +153,79 @@ async def eval_sql_suite(
         cases = cases[:limit]
 
     # --- Cross-source preparation: deterministic CSV sources, created once ---
-    created_sources: list[str] = []
+    # Fixtures live in a dedicated eval-only workspace, never in the developer's.
     markers: dict[str, str] = {}
     needs_cross = any(c.get("prepare") for c in cases)
+    cleanup_fixtures(EVAL_WORKSPACE_ID)  # leftovers of an interrupted run
     if needs_cross:
         preps: dict[str, str] = {}
         for c in cases:
             for prep in c.get("prepare", []):
                 if prep["name"] not in preps:
-                    meta = ingest_csv(prep["name"] + ".csv", prep["csv"], workspace_id=DEFAULT_WORKSPACE_ID)
+                    meta = ingest_csv(prep["name"] + ".csv", prep["csv"], workspace_id=EVAL_WORKSPACE_ID)
                     preps[prep["name"]] = meta["table_name"]
-                    created_sources.append(meta["id"])
         markers = {f"{{{{{name}}}}}": table for name, table in preps.items()}
 
     engines = {
-        RIDEGO_SOURCE_ID: (get_schema_catalog(RIDEGO_SOURCE_ID), get_engine_for(RIDEGO_SOURCE_ID)),
-        ALL_UPLOADS_ID: (get_schema_catalog(ALL_UPLOADS_ID), get_engine_for(ALL_UPLOADS_ID)),
+        RIDEGO_SOURCE_ID: (get_schema_catalog(RIDEGO_SOURCE_ID, EVAL_WORKSPACE_ID), get_engine_for(RIDEGO_SOURCE_ID, EVAL_WORKSPACE_ID)),
+        ALL_UPLOADS_ID: (get_schema_catalog(ALL_UPLOADS_ID, EVAL_WORKSPACE_ID), get_engine_for(ALL_UPLOADS_ID, EVAL_WORKSPACE_ID)),
     }
 
-    results: list[dict[str, Any]] = []
-    for i, case in enumerate(cases, 1):
-        try:
-            case_ds = ALL_UPLOADS_ID if case.get("prepare") else RIDEGO_SOURCE_ID
-            case_schema, case_engine = engines[case_ds]
+    try:
+        results: list[dict[str, Any]] = []
+        for i, case in enumerate(cases, 1):
+            try:
+                case_ds = ALL_UPLOADS_ID if case.get("prepare") else RIDEGO_SOURCE_ID
+                case_schema, case_engine = engines[case_ds]
 
-            ref_sql = case["reference_sql"]
-            for marker, table in markers.items():
-                ref_sql = ref_sql.replace(marker, table)
-            check = case.get("check", "result")
+                ref_sql = case["reference_sql"]
+                for marker, table in markers.items():
+                    ref_sql = ref_sql.replace(marker, table)
+                check = case.get("check", "result")
 
-            expected_cols, expected_rows = run_and_normalize(case_engine, ref_sql)
-            expected_set = normalize_rows(expected_rows)
+                expected_cols, expected_rows = run_and_normalize(case_engine, ref_sql)
+                expected_set = normalize_rows(expected_rows)
 
-            run = await run_sql_case(
-                provider, case["question"], "ru", case_schema, case_engine,
-                case_ds, allow_mock=(provider.provider == "mock"),
-            )
-            actual_set = normalize_rows(run["rows"])
-            executed = run["executed"]
+                run = await run_sql_case(
+                    provider, case["question"], "ru", case_schema, case_engine,
+                    case_ds, allow_mock=(provider.provider == "mock"),
+                )
+                actual_set = normalize_rows(run["rows"])
+                executed = run["executed"]
 
-            if check == "result":
-                result_match: bool | None = executed and actual_set == expected_set
-            else:
-                result_match = None  # execution-only (ambiguous cases)
+                if check == "result":
+                    result_match: bool | None = executed and actual_set == expected_set
+                else:
+                    result_match = None  # execution-only (ambiguous cases)
 
-            results.append({
-                "id": case["id"],
-                "category": case["category"],
-                "question": case["question"],
-                "executed": executed,
-                "result_match": result_match,
-                "attempts": run["attempts"],
-                "latency_ms": run["latency_ms"],
-                "schema_match": sorted(set(t.lower() for t in run["tables_used"]))
-                == sorted(t.lower() for t in case["expected_tables"]),
-                "error": (run["error"] or "")[:160] if not executed else None,
-                "_expected_rows": len(expected_set),
-                "_actual_rows": len(actual_set),
-            })
-            status = "EXEC" if executed else "FAIL"
-            mark = ("MATCH" if result_match else "diff ") if result_match is not None else "exec "
-            print(f"  [{i:>2}/{len(cases)}] {status} {mark} attempts={run['attempts']} "
-                  f"{run['latency_ms']:>5}ms  {case['id']} {case['question'][:40]}")
-        except Exception as e:  # noqa: BLE001 — a broken case must not kill the suite
-            results.append({
-                "id": case.get("id", "?"), "category": case.get("category", "?"),
-                "question": case.get("question", "?"), "executed": False,
-                "result_match": False, "attempts": 0, "latency_ms": 0,
-                "schema_match": False, "error": f"harness error: {e}"[:160],
-            })
-            print(f"  [{i:>2}/{len(cases)}] FAIL harness: {e}"[:120])
+                results.append({
+                    "id": case["id"],
+                    "category": case["category"],
+                    "question": case["question"],
+                    "executed": executed,
+                    "result_match": result_match,
+                    "attempts": run["attempts"],
+                    "latency_ms": run["latency_ms"],
+                    "schema_match": sorted(set(t.lower() for t in run["tables_used"]))
+                    == sorted(t.lower() for t in case["expected_tables"]),
+                    "error": (run["error"] or "")[:160] if not executed else None,
+                    "_expected_rows": len(expected_set),
+                    "_actual_rows": len(actual_set),
+                })
+                status = "EXEC" if executed else "FAIL"
+                mark = ("MATCH" if result_match else "diff ") if result_match is not None else "exec "
+                print(f"  [{i:>2}/{len(cases)}] {status} {mark} attempts={run['attempts']} "
+                      f"{run['latency_ms']:>5}ms  {case['id']} {case['question'][:40]}")
+            except Exception as e:  # noqa: BLE001 — a broken case must not kill the suite
+                results.append({
+                    "id": case.get("id", "?"), "category": case.get("category", "?"),
+                    "question": case.get("question", "?"), "executed": False,
+                    "result_match": False, "attempts": 0, "latency_ms": 0,
+                    "schema_match": False, "error": f"harness error: {e}"[:160],
+                })
+                print(f"  [{i:>2}/{len(cases)}] FAIL harness: {e}"[:120])
+    finally:
+        cleanup_fixtures(EVAL_WORKSPACE_ID)
 
     executed_n = sum(1 for r in results if r["executed"])
     matched = [r for r in results if r["result_match"] is not None]
@@ -223,13 +242,6 @@ async def eval_sql_suite(
             return 0.0
         idx = min(int(len(latencies) * p / 100), len(latencies) - 1)
         return latencies[idx]
-
-    # --- Cleanup cross-source fixtures created for this run ---
-    for sid in created_sources:
-        try:
-            delete_source(sid)
-        except Exception:  # noqa: BLE001
-            pass
 
     return {
         "suite": "sql",

@@ -52,8 +52,11 @@ async def bench_model(model_id: str, question: str, reference_sql: str, runs: in
     from app.db.datasources import RIDEGO_SOURCE_ID, get_schema_catalog, get_engine_for
 
     provider = get_provider(model_id)
-    schema_catalog = get_schema_catalog("ridego")
-    engine = get_engine_for("ridego")
+    # RideGo is a global source, but a workspace is still mandatory (P0.2).
+    from app.tenancy import DEFAULT_WORKSPACE_ID
+
+    schema_catalog = get_schema_catalog("ridego", DEFAULT_WORKSPACE_ID)
+    engine = get_engine_for("ridego", DEFAULT_WORKSPACE_ID)
 
     plan_ms: list[float] = []
     exec_ms: list[float] = []
