@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,9 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.tenancy import TenantContext, require_tenant
 from pydantic import BaseModel
 
+from app import audit
 from app.agents.doc import run_doc
 from app.agents.atlas import run_atlas
-from app.db import app_db
+from app.db import app_db, datasources
 from app.schemas.dto import ChatResponse, ScenarioCreate, ScenarioOut, ScenarioRunRequest
 
 router = APIRouter(prefix="/api/scenarios", tags=["scenarios"])
@@ -72,26 +74,68 @@ def delete_scenario(scenario_id: str, ctx: TenantContext = Depends(require_tenan
     return {"ok": True}
 
 
+_INVISIBLE_SOURCE = "Источник данных недоступен в этом workspace"
+
+
+def _refusal(agent: str, message: str) -> dict:
+    """Body of a refused run — same shape as the ``denied`` branch of ``chat``."""
+    return {
+        "agent": agent, "status": "error", "warnings": [],
+        "steps": [], "answer": message,
+        "sql": None, "explanation": None, "columns": [], "rows": [],
+        "row_count": 0, "chart": None, "excel_url": None,
+        "tables_used": [], "insights": {}, "suggestions": [],
+    }
+
+
+def _audit_run(ctx: TenantContext, scenario_id: str, agent: str, datasource_id: str,
+               status: str, final_status: str | None = None) -> None:
+    """Persist the audit event of a scenario run (ADR-010). Never raises: the
+    response must not depend on the audit log. Records ids and outcomes only —
+    never the prompt, the answer or the SQL."""
+    try:
+        audit.record(
+            "scenario.run", workspace_id=ctx.workspace_id, user_id=ctx.user,
+            target_type="scenario", target_id=scenario_id, agent=agent,
+            datasource_id=datasource_id, status=status, final_status=final_status,
+        )
+    except Exception:  # noqa: BLE001 — audit must never break the response
+        pass
+
+
 @router.post("/{scenario_id}/run", response_model=ChatResponse)
 async def run_scenario(
     scenario_id: str,
     model: str = "mock",
     lang: str = "ru",
     body: ScenarioRunRequest | None = None,
+    ctx: TenantContext = Depends(require_tenant),
 ) -> ChatResponse:
     sc = app_db.get_scenario(scenario_id, ctx.workspace_id)
     if not sc:
         raise HTTPException(404, "Scenario not found")
     prompt = _substitute(sc["prompt"], sc.get("parameters"), body.values if body else None)
+    datasource_id = sc.get("datasource_id") or "ridego"
+    if (sc["agent"] != "doc"
+            and datasource_id not in (datasources.RIDEGO_SOURCE_ID, datasources.ALL_UPLOADS_ID)
+            and datasources.get_source_meta(datasource_id, ctx.workspace_id) is None):
+        # unknown and foreign ids are deliberately indistinguishable
+        await asyncio.to_thread(_audit_run, ctx, scenario_id, sc["agent"], datasource_id, "denied")
+        return ChatResponse(**_refusal(sc["agent"], _INVISIBLE_SOURCE))
     if sc["agent"] == "doc":
-        data = await run_doc(prompt, model_id=model, lang=lang)
+        data = await run_doc(prompt, model_id=model, lang=lang, workspace_id=ctx.workspace_id)
     else:
-        datasource_id = sc.get("datasource_id") or "ridego"
         data = await run_atlas(
             prompt,
             model_id=model,
             lang=lang,
             force_excel=True,
             datasource_id=datasource_id,
+            workspace_id=ctx.workspace_id,
         )
+    final = data.get("status")
+    await asyncio.to_thread(
+        _audit_run, ctx, scenario_id, sc["agent"], datasource_id,
+        "error" if final == "error" else "ok", final,
+    )
     return ChatResponse(**data)

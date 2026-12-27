@@ -214,6 +214,9 @@ async def run_doc(
     question: str,
     model_id: str = "mock",
     lang: str = "ru",
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Run Doc synchronously (thin wrapper over the streaming variant)."""
-    return await run_doc_streaming(question, model_id=model_id, lang=lang, on_step=_noop_step)
+    return await run_doc_streaming(
+        question, model_id=model_id, lang=lang, on_step=_noop_step, workspace_id=workspace_id,
+    )
