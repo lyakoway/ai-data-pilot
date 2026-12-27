@@ -119,14 +119,15 @@ async def _resolve_datasource(
 
     from app.agents.source_router import route_source
 
+    ws = ctx.workspace_id if ctx is not None else None
     t0 = time.perf_counter()
-    source_id = await route_source(msg, model_id=body.model)
+    source_id = await route_source(msg, model_id=body.model, workspace_id=ws)
     ru = body.lang != "en"
     from app.db.datasources import get_source_meta
 
     meta = None
     try:
-        meta = get_source_meta(source_id)
+        meta = get_source_meta(source_id, ws)
     except Exception:  # noqa: BLE001
         pass
     src_name = (meta["name"] if meta else source_id)

@@ -27,20 +27,24 @@ SOURCE_ROUTER_SYSTEM = """Ты — маршрутизатор источнико
 """
 
 
-def _source_options() -> list[dict]:
-    """List available sources with searchable metadata."""
-    from app.db.datasources import list_sources
+def _source_options(workspace_id: str | None = None) -> list[dict]:
+    """List available sources with searchable metadata.
 
-    options = []
+    Sources are tenant data: the caller's workspace decides what is visible.
+    An omitted ``workspace_id`` keeps the dev default for direct library calls
+    — the same default this module used to hard-code."""
+    from app.db.datasources import list_sources
     from app.tenancy import DEFAULT_WORKSPACE_ID
 
-    for s in list_sources(DEFAULT_WORKSPACE_ID):
+    ws = workspace_id or DEFAULT_WORKSPACE_ID
+    options = []
+    for s in list_sources(ws):
         # Build a searchable text from name + description
         meta_text = f"{s['name']} {s.get('description', '')}"
         # For CSV sources, include column names from the catalog
         if s["kind"] == "csv":
             from app.db.datasources import get_source_meta
-            m = get_source_meta(s["id"], DEFAULT_WORKSPACE_ID)
+            m = get_source_meta(s["id"], ws)
             if m and m.get("columns"):
                 cols = m["columns"]
                 if cols and isinstance(cols[0], dict) and "columns" in cols[0]:
@@ -108,13 +112,16 @@ def _format_sources_for_llm(options: list[dict]) -> str:
     return "\n".join(lines)
 
 
-async def route_source(question: str, model_id: str = "mock") -> str:
+async def route_source(
+    question: str, model_id: str = "mock", workspace_id: str | None = None,
+) -> str:
     """Return the best datasource_id for the question.
 
     Real models get one cheap classification call; mock/failed LLM falls back
-    to the deterministic heuristic.
+    to the deterministic heuristic. ``workspace_id`` scopes the candidate
+    sources to the caller (request paths always pass it).
     """
-    options = _source_options()
+    options = _source_options(workspace_id)
 
     # Only one source — no routing needed.
     if len(options) <= 1:
