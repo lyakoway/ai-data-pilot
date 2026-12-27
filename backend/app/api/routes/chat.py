@@ -161,6 +161,9 @@ async def _run_agent(body: ChatRequest, msg: str, agent: str, on_step=None, data
         force_excel=body.force_excel,
         datasource_id=datasource_id or body.datasource_id or "ridego",
         on_step=on_step if on_step is not None else _ol_noop,
+        # P0.2: Atlas must resolve sources (and `all_uploads`) in the CALLER's
+        # workspace — without it every tenant but the default one ran as ws_default.
+        workspace_id=workspace_id,
     )
 
 
