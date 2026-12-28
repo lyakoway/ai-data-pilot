@@ -29,7 +29,6 @@ def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     db_url = f"sqlite:///{db_path}"
     app_db_path = tmp_path / "test_app.db"
     app_db_url = f"sqlite:///{app_db_path}"
-    csv_db_path = tmp_path / "test_csv.db"
 
     # Clear the lru_cache so new settings are picked up, then patch database urls.
     config_module.get_settings.cache_clear()
@@ -58,7 +57,7 @@ def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     def _tmp_uploaded_db_path(workspace_id=None):
         # Faithful to production (fail-closed): no workspace → refusal,
         # never a shared-file fallback.
-        from app.tenancy import TenantContextError, require_workspace
+        from app.tenancy import require_workspace
 
         require_workspace(workspace_id)
         return tmp_path / "csv_db" / f"{workspace_id}.db"
