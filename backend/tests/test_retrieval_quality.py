@@ -27,7 +27,8 @@ GOLDEN = [
 ]
 
 NEEDS_VECTOR = pytest.mark.skipif(
-    not embeddings_available(), reason="fastembed unavailable — vector mode disabled"
+    not embeddings_available(),
+    reason="embedding model unavailable (not cached, not downloadable) — vector mode disabled",
 )
 
 

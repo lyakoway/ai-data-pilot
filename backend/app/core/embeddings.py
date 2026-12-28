@@ -1,43 +1,70 @@
 """Local vector embeddings via fastembed (ONNX, no API key, multilingual).
 
-Uses paraphrase-multilingual-MiniLM-L12-v2 (384 dim, ~50 languages, 0.22GB).
-Model downloads on first use and is cached in ~/.cache/fastembed/.
+Uses paraphrase-multilingual-MiniLM-L12-v2 (384 dim, ~50 languages).
+The model downloads on first use into ``Settings.embeddings_cache_dir`` — a
+stable directory of our own. The library default is the OS temp directory,
+which the OS purges; the model then fails to load and is never re-downloaded
+by itself, because its snapshot folder still exists (dangling symlinks).
 """
 from __future__ import annotations
 
-from functools import lru_cache
+import logging
+import time
 from typing import Any
 
 import numpy as np
 
 _MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+# After a failed load: no retry and no network call for this long.
+RETRY_INTERVAL_S = 60.0
+
+logger = logging.getLogger("app.embeddings")
 
 # Lazy singleton — the model loads once and stays in memory.
 _model = None
 _available: bool | None = None
+_failed_at: float | None = None
+
+
+def cache_dir():
+    """Stable model cache directory (never the OS temp directory)."""
+    from app.config import get_settings
+
+    return get_settings().embeddings_cache_dir
+
+
+def reset_for_testing() -> None:
+    """Forget the loaded model and the last failed load."""
+    global _model, _available, _failed_at
+    _model = None
+    _available = None
+    _failed_at = None
 
 
 def _get_model():
-    global _model, _available
+    global _model, _available, _failed_at
     if _model is None:
+        if _failed_at is not None and time.monotonic() - _failed_at < RETRY_INTERVAL_S:
+            return None  # a recent failure: do not hammer the network on every request
         try:
             from fastembed import TextEmbedding
-            _model = TextEmbedding(_MODEL_NAME)
+
+            _model = TextEmbedding(_MODEL_NAME, cache_dir=str(cache_dir()))
             _available = True
-        except Exception:  # noqa: BLE001 — fastembed not installed or model unavailable
+        except Exception as e:  # noqa: BLE001 — not installed, or not cached and not downloadable
             _available = False
+            _failed_at = time.monotonic()
+            logger.warning(
+                "Embeddings unavailable (%s: %s) — vector search falls back to "
+                "keyword-only until the model loads",
+                type(e).__name__, str(e)[:160],
+            )
     return _model
 
 
 def embeddings_available() -> bool:
-    """Check if the embedding model can be loaded (without loading it)."""
-    if _available is not None:
-        return _available
-    try:
-        from importlib.util import find_spec
-        return find_spec("fastembed") is not None
-    except Exception:  # noqa: BLE001
-        return False
+    """True only if the model actually loads (the lazy singleton, loaded once)."""
+    return _get_model() is not None
 
 
 def embed_texts(texts: list[str]) -> list[list[float]] | None:

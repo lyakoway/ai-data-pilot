@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     # True sends truncated (2k chars) raw content for debugging — never secrets.
     langfuse_capture_content: bool = False
 
+    # Embedding model cache: stable on purpose. The OS temp directory (the
+    # library default) gets purged, and the model then never reloads by itself.
+    embeddings_cache_dir: Path = Path.home() / ".cache" / "fastembed" / "ai-data-pilot"
+
     # Optional pre-configured PostgreSQL analytics source.
     postgres_url: str | None = None
 
