@@ -47,6 +47,11 @@ def tmp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     monkeypatch.setattr(config_module.Settings, "demo_scale", "small", raising=False)
 
+    # Keep every artefact of a test run out of the developer's data directory.
+    monkeypatch.setattr(config_module.Settings, "data_dir", property(lambda self: tmp_path), raising=False)
+    monkeypatch.setattr(config_module.Settings, "exports_dir",
+                        property(lambda self: tmp_path / "exports"), raising=False)
+
     # Point the uploaded-data DB at the temp dir too (CSV + Excel sources).
     from app.db import datasources as ds_module
 

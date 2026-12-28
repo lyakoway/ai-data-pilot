@@ -240,7 +240,9 @@ async def test_doc_trace_has_retrieval_with_ids_and_scores(tmp_db, fake_langfuse
 # --------------------------------------------------------------------------- #
 
 @pytest.mark.asyncio
-async def test_sse_contract_unchanged_with_obs(fake_langfuse):
+async def test_sse_contract_unchanged_with_obs(fake_langfuse, tmp_db):
+    """tmp_db: the demo Atlas path may export an Excel file (wants_excel in
+    mock plans) — it must land in the temp data dir, not the developer's."""
     from fastapi.testclient import TestClient
 
     from app.main import create_app
