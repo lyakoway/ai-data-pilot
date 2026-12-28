@@ -15,14 +15,12 @@ Usage (from backend/):
 from __future__ import annotations
 
 import argparse
-import re
 import shutil
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.config import get_settings  # noqa: E402
 from app.core.storage import _DOC_ID_RE, _WS_RE, uploads_root  # noqa: E402
 from app.db import app_db  # noqa: E402
 from app.tenancy import DEFAULT_WORKSPACE_ID  # noqa: E402
@@ -40,12 +38,10 @@ def main() -> None:
 
     for f in flat_files:
         stem = f.stem
-        ext = f.suffix.lower()
         if not _DOC_ID_RE.match(stem):
             orphans.append(f.name)
             orphaned += 1
             continue
-        doc = None
         # metadata lookup without workspace filter (migration is admin-level)
         eng = app_db.get_app_engine()
         from sqlalchemy import text

@@ -19,7 +19,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from app.tenancy import DEFAULT_WORKSPACE_ID, require_workspace
+from app.tenancy import require_workspace
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 

@@ -906,7 +906,6 @@ def register_env_postgres() -> dict[str, Any] | None:
     if not url:
         return None
     # Parse the URL: postgresql://user:pass@host:port/db
-    import re
     from urllib.parse import unquote, urlparse
 
     from app.tenancy import DEFAULT_WORKSPACE_ID

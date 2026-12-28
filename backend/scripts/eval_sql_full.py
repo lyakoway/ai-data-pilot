@@ -221,7 +221,6 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
     from app.db.datasources import (
         ALL_UPLOADS_ID,
         RIDEGO_SOURCE_ID,
-        delete_source,
         get_engine_for,
         get_schema_catalog,
         ingest_csv,

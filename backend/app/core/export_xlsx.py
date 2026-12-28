@@ -1,13 +1,11 @@
 """Export query results to Excel."""
 from __future__ import annotations
 
-import uuid
 from pathlib import Path
 from typing import Any
 
 from openpyxl import Workbook
 
-from app.config import get_settings
 
 
 def export_rows(columns: list[str], rows: list[Any], name: str = "report",

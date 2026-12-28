@@ -31,7 +31,6 @@ from sqlalchemy import create_engine, text  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.db import app_db  # noqa: E402
 from app.db.datasources import _WS_ID_RE  # noqa: E402
-from app.tenancy import DEFAULT_WORKSPACE_ID  # noqa: E402
 
 SHARED_DB = "csv_sources.db"
 
@@ -68,7 +67,7 @@ def main() -> None:
             meta_rows[r[0]] = r[1]
     ws_exists = {w["id"] for w in app_db.list_workspaces()}
 
-    moved = skipped = collided = orphaned = 0
+    moved = collided = orphaned = 0
     orphans: list[str] = []
     collisions: list[str] = []
 

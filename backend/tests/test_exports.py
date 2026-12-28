@@ -167,7 +167,6 @@ def test_delete_workspace_removes_everything_and_idempotent(two_ws, capsys, monk
     from scripts import delete_workspace as dw
 
     # sandbox the script's data_dir (tmp_db patches db urls, not data_dir)
-    from types import SimpleNamespace
 
     class _S:
         data_dir = tmp_path
@@ -347,7 +346,6 @@ def test_delete_workspace_metadata_transaction_rolls_back(two_ws, monkeypatch, c
 
     with _pytest.raises(RuntimeError):
         _run_dw(["--ws", WS_B, "--apply"])
-    out = capsys.readouterr().out
     # files phase already ran (by design, ADR-008 order)
     # metadata must be FULLY intact (atomic rollback):
     assert app_db.get_datasource(meta["id"], WS_B) is not None

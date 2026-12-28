@@ -4,11 +4,15 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING
 
 import httpx
 
 from app.config import get_settings
 from app.llm.base import ChatMessage
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
 
 settings = get_settings()
 

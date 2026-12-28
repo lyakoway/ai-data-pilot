@@ -8,7 +8,6 @@ Two-tier strategy (same pattern as the agent router):
 """
 from __future__ import annotations
 
-import re
 
 from app.llm.base import ChatMessage
 from app.llm.registry import get_provider

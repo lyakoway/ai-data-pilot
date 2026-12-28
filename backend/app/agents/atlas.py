@@ -655,7 +655,7 @@ async def _mock_loop(
 ) -> dict[str, Any]:
     """Deterministic scripted loop for demo mode (no LLM). Simulates the
     'compare periods' scenario: query two months → calculate change → analyze."""
-    from app.agents.tools import dispatch_tool, tool_result_to_message
+    from app.agents.tools import dispatch_tool
 
     step_index = len(steps)
 

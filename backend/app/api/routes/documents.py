@@ -5,7 +5,6 @@ included (``status='denied'``), and never a filename — only the extension.
 """
 from __future__ import annotations
 
-import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path

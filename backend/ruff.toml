@@ -1,0 +1,8 @@
+target-version = "py313"
+line-length = 120
+exclude = ["bench_results", "data", ".venv"]
+
+[lint]
+# Minimum that catches real defects without restyling the codebase:
+# syntax errors, undefined names, unused imports, unused locals.
+select = ["E9", "F63", "F7", "F82", "F401", "F841"]

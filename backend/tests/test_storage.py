@@ -7,7 +7,6 @@ deleted together; the migration script is idempotent and leaves orphans alone.
 """
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 
 import pytest
@@ -90,7 +89,7 @@ def test_no_global_fallback_for_unknown_file(two_ws):
 # --------------------------------------------------------------------------- #
 
 def test_own_file_readable(two_ws):
-    path = _mk_doc("abcdef012345", WS_A, text="ALPHA_CONTENT")
+    _mk_doc("abcdef012345", WS_A, text="ALPHA_CONTENT")
     client = _client()
     r = client.get(f"/api/documents/abcdef012345/file", headers={"X-Workspace-Id": WS_A})
     assert r.status_code == 200

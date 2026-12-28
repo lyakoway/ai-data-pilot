@@ -1,7 +1,6 @@
 """Tests for the app DB layer: scenarios CRUD, datasources metadata, feedback."""
 from __future__ import annotations
 
-import pytest
 
 from app.db import app_db
 from app.tenancy import DEFAULT_WORKSPACE_ID

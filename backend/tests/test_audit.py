@@ -32,7 +32,7 @@ from tests.test_credentials_crypto import (  # test doubles shared with P1.3
     _fake_ch,
     _fake_pg,
     _put_source,
-    kek,
+    kek,  # noqa: F401 — pytest fixture: importing registers it for the signatures below
 )
 
 WS_A = "ws_alpha"

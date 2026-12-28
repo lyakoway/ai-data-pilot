@@ -369,7 +369,6 @@ def test_app_startup_lifespan_succeeds(kek, tmp_db, monkeypatch):
     register_env_postgres() and register_clickhouse_playground() with no
     blanket except: any non-ValueError there aborts startup. Both remote
     engines are faked; POSTGRES_URL is set so both paths execute."""
-    import app.core.clickhouse_engine as che
     import app.main as main_module
     from fastapi.testclient import TestClient
 

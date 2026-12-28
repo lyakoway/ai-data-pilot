@@ -1,7 +1,6 @@
 """Tests for parameterized scenarios: storage, substitution, and defaults."""
 from __future__ import annotations
 
-import pytest
 
 from app.db import app_db
 from app.api.routes.scenarios import _substitute
@@ -23,7 +22,7 @@ def test_seed_scenarios_have_parameters(tmp_db):
 
 
 def test_create_scenario_with_parameters(tmp_db):
-    sc = app_db.create_scenario(
+    app_db.create_scenario(
         {
             "id": "test-param-1",
             "name": "Test",

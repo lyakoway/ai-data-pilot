@@ -1,0 +1,4 @@
+# Dev-only tooling: lint and dependency audit. CI installs this next to
+# requirements.txt; none of it is needed to run the app.
+ruff==0.17.8
+pip-audit==2.10.1

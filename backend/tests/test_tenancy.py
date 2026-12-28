@@ -16,7 +16,6 @@ from app.tenancy import (
     DEFAULT_WORKSPACE_ID,
     TenantContextError,
     resolve_dev_workspace,
-    require_workspace,
 )
 
 WS_A = "ws_alpha"
@@ -383,7 +382,6 @@ def test_migration_csv_sources_apply_idempotent_orphans_collisions(two_workspace
 
     # keep the migration inside the tmp sandbox: the script resolves paths via
     # get_settings().data_dir, which the tmp_db fixture does NOT patch
-    from types import SimpleNamespace
 
     class _S:
         data_dir = tmp_path

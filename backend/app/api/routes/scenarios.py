@@ -6,7 +6,6 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.tenancy import TenantContext, require_tenant
-from pydantic import BaseModel
 
 from app import audit
 from app.agents.doc import run_doc

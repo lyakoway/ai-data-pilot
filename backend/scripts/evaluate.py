@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import statistics
 import sys
 import time
 from pathlib import Path
@@ -31,8 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.agents.atlas import MAX_SQL_REPAIR_ROUNDS, _generate_plan, _repair_plan  # noqa: E402
 from app.core.sql_guard import SqlExecutionError, SqlGuardError, SqlTimeoutError  # noqa: E402
-from app.db.datasources import get_engine_for, get_schema_catalog  # noqa: E402
-from app.llm.base import ChatMessage  # noqa: E402
+from app.db.datasources import get_engine_for  # noqa: E402
 from app.llm.registry import get_provider  # noqa: E402
 
 GOLDEN_DIR = Path(__file__).resolve().parent.parent / "tests" / "golden"
@@ -143,7 +141,7 @@ def run_and_normalize(engine, sql: str) -> tuple[list[str], list[list[Any]]]:
 async def eval_sql_suite(
     model_id: str, limit: int | None,
 ) -> dict[str, Any]:
-    from app.db.datasources import ALL_UPLOADS_ID, RIDEGO_SOURCE_ID, get_schema_catalog, ingest_csv, get_source_meta
+    from app.db.datasources import ALL_UPLOADS_ID, RIDEGO_SOURCE_ID, get_schema_catalog, ingest_csv
 
     provider = get_provider(model_id)
     if provider.provider == "mock":

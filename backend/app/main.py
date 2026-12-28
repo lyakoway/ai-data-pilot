@@ -18,7 +18,7 @@ from app.db.seed import seed_analytics_db
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    settings = get_settings()
+    get_settings()  # built here once: data dirs created, cache warm for request paths
     ensure_docs()
     seed_analytics_db()
     # Initialise the app DB (scenarios, datasources, feedback tables + seed data).
