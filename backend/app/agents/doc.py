@@ -97,6 +97,9 @@ async def run_doc_streaming(
     keeps direct library calls (tests, eval scripts) working unchanged."""
     provider = get_provider(model_id)
     is_mock = provider.provider == "mock"
+    from app.tenancy import DEFAULT_WORKSPACE_ID
+
+    ws = workspace_id or DEFAULT_WORKSPACE_ID
     steps: list[dict[str, Any]] = []
 
     async def emit(step: dict[str, Any]) -> None:
@@ -110,10 +113,8 @@ async def run_doc_streaming(
     t0 = time.perf_counter()
     with obs_span("doc.retrieval", as_type="retriever",
                   metadata={"question": redact(question, capture=True), "top_k": 4}) as rsp:
-        from app.tenancy import DEFAULT_WORKSPACE_ID
-
         ensure_docs()
-        chunks = retrieve(question, top_k=4, workspace_id=workspace_id or DEFAULT_WORKSPACE_ID)
+        chunks = retrieve(question, top_k=4, workspace_id=ws)
         rsp.set_metadata({
             "chunk_ids": [c.doc_id for c in chunks],
             "scores": [round(c.score, 4) for c in chunks],
@@ -178,7 +179,9 @@ async def run_doc_streaming(
             doc_id = c.doc_id.rsplit("#", 1)[0]
             try:
                 from app.db import app_db
-                doc = app_db.get_document(doc_id)
+                # the workspace is mandatory: without it the lookup fails closed
+                # and the citation silently loses its document
+                doc = app_db.get_document(doc_id, ws)
                 if doc:
                     src["document_id"] = doc_id
                     src["filename"] = doc["filename"]
