@@ -61,7 +61,7 @@ def test_foreign_export_404_and_content_not_delivered(two_ws):
     client = _client()
     r = client.get(f"/api/exports/{path.name}", headers={"X-Workspace-Id": WS_B})
     assert r.status_code == 404
-    assert r.content in (b'"File not found"', b"File not found") or r.status_code == 404
+    assert b"ALPHA_EXPORT_SECRET" not in r.content
     # file itself untouched and still owner-readable
     r2 = client.get(f"/api/exports/{path.name}", headers={"X-Workspace-Id": WS_A})
     assert r2.status_code == 200 and _xlsx_secret(r2.content, "ALPHA_EXPORT_SECRET")
@@ -300,7 +300,6 @@ def test_delete_workspace_resumes_after_files_only_failure(two_ws, capsys, dw_sa
     _run_dw(["--ws", WS_B, "--apply"])
     assert app_db.get_datasource(meta["id"], WS_B) is None
     assert not app_db.workspace_exists(WS_B)
-    assert "0 row(s) deleted" not in capsys.readouterr().out.replace("chunks", "") or True
     # and a third run is a full no-op
     _run_dw(["--ws", WS_B, "--apply"])
     out = capsys.readouterr().out

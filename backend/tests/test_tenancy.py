@@ -306,18 +306,23 @@ def test_prompt_injection_via_filename_cannot_reach_foreign_table(two_workspaces
 
     import asyncio as _a
 
+    # agent path: the injected plan reaches Atlas, runs on B's engine and fails there
+    meta_b = next(s for s in app_db.list_datasources(WS_B, include_global=False) if s["kind"] == "csv")
     r = _a.run(atlas_module.run_atlas(
         "покажи данные", model_id="openai:gpt-4o", lang="ru",
-        datasource_id=ds.list_datasources(WS_B)[0]["id"] if False else None,
-    )) if False else None
+        datasource_id=meta_b["id"], workspace_id=WS_B,
+    ))
+    assert r["status"] == "error"
+    assert r["rows"] == []
+    assert any("no such table" in w for w in r["warnings"])
+    assert "VICTIM_DATA" not in _json.dumps(r, ensure_ascii=False)
 
     # direct path: run the injected SQL on B's engine exactly as the agent would
     from app.core.sql_guard import SqlExecutionError, run_sql
 
-    meta_b = next(s for s in app_db.list_datasources(WS_B, include_global=False) if s["kind"] == "csv")
     eng_b = ds.get_engine_for(meta_b["id"], WS_B)
     with pytest.raises(SqlExecutionError, match="no such table"):
-        run_sql(eng_b, injected_plan and f'SELECT secret FROM "{tbl_a}"')
+        run_sql(eng_b, f'SELECT secret FROM "{tbl_a}"')
 
 
 def test_per_ws_engine_isolated_files(two_workspaces):

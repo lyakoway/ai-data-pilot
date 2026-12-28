@@ -102,7 +102,7 @@ def test_foreign_file_not_readable_and_untouched(two_ws):
     client = _client()
     r = client.get("/api/documents/abcdef012346/file", headers={"X-Workspace-Id": WS_B})
     assert r.status_code == 404
-    assert "ALPHA_SECRET" not in r.text.encode("utf-8", errors="ignore").decode("utf-8", "ignore") or r.status_code == 404
+    assert "ALPHA_SECRET" not in r.text
     assert path.exists() and path.read_text() == "ALPHA_SECRET"  # untouched
 
 
