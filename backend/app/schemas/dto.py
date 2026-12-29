@@ -15,6 +15,8 @@ class ChatRequest(BaseModel):
     lang: Literal["ru", "en"] = "ru"
     force_excel: bool = False
     datasource_id: str | None = None
+    # B2b: opt-in — stream answer tokens as SSE `token` events (stream route only).
+    stream_tokens: bool = False
 
 
 class ScenarioCreate(BaseModel):
@@ -80,3 +82,6 @@ class ChatResponse(BaseModel):
     # Per-request token usage as reported by the provider (B1). None when no
     # provider call reported usage (demo mode, or a provider without accounting).
     usage: dict[str, Any] | None = None
+    # B2b: present only when token streaming was requested and at least one
+    # answer token arrived. ttft_ms — time to the FIRST ANSWER token.
+    timing: dict[str, int] | None = None

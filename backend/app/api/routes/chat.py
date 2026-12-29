@@ -40,6 +40,7 @@ def _audit_chat(ctx: TenantContext, data: dict[str, Any], datasource_id: str | N
             datasource_id=datasource_id,
             stream=stream,
             origin=ctx.origin,
+            ttft_ms=(data.get("timing") or {}).get("ttft_ms"),
             **(usage or {}),
         )
     except Exception:  # noqa: BLE001 — audit must never break the response
@@ -148,7 +149,7 @@ async def _resolve_datasource(
 
 
 async def _run_agent(body: ChatRequest, msg: str, agent: str, on_step=None, datasource_id=None,
-                     workspace_id: str | None = None) -> dict[str, Any]:
+                     workspace_id: str | None = None, on_token=None) -> dict[str, Any]:
     """Run the resolved agent with the request's parameters."""
     from app.agents.doc import _noop_step as _ks_noop
     from app.agents.atlas import _noop_step as _ol_noop
@@ -158,6 +159,7 @@ async def _run_agent(body: ChatRequest, msg: str, agent: str, on_step=None, data
             msg, model_id=body.model, lang=body.lang,
             on_step=on_step if on_step is not None else _ks_noop,
             workspace_id=workspace_id,
+            on_token=on_token,
         )
     return await run_atlas_streaming(
         msg,
@@ -169,6 +171,7 @@ async def _run_agent(body: ChatRequest, msg: str, agent: str, on_step=None, data
         # P0.2: Atlas must resolve sources (and `all_uploads`) in the CALLER's
         # workspace — without it every tenant but the default one ran as ws_default.
         workspace_id=workspace_id,
+        on_token=on_token,
     )
 
 
@@ -254,6 +257,17 @@ async def chat_stream(body: ChatRequest, ctx: TenantContext = Depends(require_te
         t_start = time.perf_counter()
         ds_id: str | None = None
         usage_dict: dict[str, Any] | None = None
+        # B2b: opt-in token streaming — ttft measures the first ANSWER token,
+        # not the first SSE event.
+        ttft: float | None = None
+
+        async def on_token(token: str) -> None:
+            nonlocal ttft
+            if ttft is None:
+                ttft = time.perf_counter() - t_start
+            await queue.put(("token", {"delta": token}))
+
+        agent_on_token = on_token if body.stream_tokens else None
         with obs_trace("chat_stream", metadata={"agent_requested": body.agent, "model": body.model}) as trace:
             try:
                 # B1: the collector spans routers AND agents — routing LLM calls count too
@@ -277,10 +291,13 @@ async def chat_stream(body: ChatRequest, ctx: TenantContext = Depends(require_te
                             "tables_used": [], "insights": {}, "suggestions": [],
                         }
                     else:
-                        data = await _run_agent(body, msg, agent, on_step=on_step, datasource_id=ds_id, workspace_id=ctx.workspace_id)
+                        data = await _run_agent(body, msg, agent, on_step=on_step, datasource_id=ds_id,
+                                                workspace_id=ctx.workspace_id, on_token=agent_on_token)
                     if usage.as_dict():
                         usage_dict = usage.as_dict()
                         data["usage"] = usage_dict
+                if ttft is not None:
+                    data["timing"] = {"ttft_ms": int(ttft * 1000), "total_ms": timing_ms(t_start)}
                 if ds_step is not None:
                     data.setdefault("steps", []).insert(0, ds_step)
                 if router_step is not None:
