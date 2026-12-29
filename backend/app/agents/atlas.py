@@ -436,6 +436,7 @@ async def run_atlas(
 # ``on_step`` is awaited with a step dict (see _new_step) on every step
 # transition. Implementations may forward it over SSE, accumulate it, or ignore.
 StepCallback = Callable[[dict[str, Any]], Awaitable[None]]
+TokenCallback = Callable[[str], Awaitable[None]]
 
 
 async def _noop_step(_step: dict[str, Any]) -> None:
@@ -779,6 +780,7 @@ async def run_atlas_streaming(
     datasource_id: str = RIDEGO_SOURCE_ID,
     on_step: StepCallback = _noop_step,
     workspace_id: str | None = None,
+    on_token: TokenCallback | None = None,
 ) -> dict[str, Any]:
     # P0.2: workspace scopes source access; the dev default keeps direct
     # library calls (tests/eval) working — the DB layer stays fail-closed.
@@ -1015,18 +1017,25 @@ async def run_atlas_streaming(
         }
         try:
             with obs_span("atlas.answer", as_type="generation", model=provider.model) as sp:
-                answer = await provider.complete(
-                    ANSWER_SYSTEM,
-                    [
-                        ChatMessage(
-                            "user",
-                            f"Вопрос: {question}\n\nHIGHLIGHTS:\n- "
-                            + "\n- ".join(insights["highlights"])
-                            + f"\n\nРезультат JSON:\n{json.dumps(table_preview, ensure_ascii=False)}",
-                        )
-                    ],
-                    lang=lang,
-                )
+                messages = [
+                    ChatMessage(
+                        "user",
+                        f"Вопрос: {question}\n\nHIGHLIGHTS:\n- "
+                        + "\n- ".join(insights["highlights"])
+                        + f"\n\nРезультат JSON:\n{json.dumps(table_preview, ensure_ascii=False)}",
+                    )
+                ]
+                if on_token is None:
+                    answer = await provider.complete(ANSWER_SYSTEM, messages, lang=lang)
+                else:
+                    parts: list[str] = []
+                    async for token in provider.stream(ANSWER_SYSTEM, messages, lang=lang):
+                        parts.append(token)
+                        try:
+                            await on_token(token)
+                        except Exception:  # noqa: BLE001 — a dead consumer must not lose the answer
+                            pass
+                    answer = "".join(parts)
                 sp.set_output({"answer": redact(answer, capture=True)})
         except Exception:  # noqa: BLE001 — provider failed (e.g. 429); fall back to mock text
             answer = ""

@@ -65,6 +65,7 @@ def _mock_answer(question: str, chunks, lang: str) -> str:
 
 # Step callback type (same as Atlas's).
 StepCallback = Callable[[dict[str, Any]], Awaitable[None]]
+TokenCallback = Callable[[str], Awaitable[None]]
 
 
 async def _noop_step(_step: dict[str, Any]) -> None:
@@ -89,6 +90,7 @@ async def run_doc_streaming(
     lang: str = "ru",
     on_step: StepCallback = _noop_step,
     workspace_id: str | None = None,
+    on_token: TokenCallback | None = None,
 ) -> dict[str, Any]:
     """Run Doc and emit execution-trace steps (retrieval → answer).
 
@@ -140,11 +142,18 @@ async def run_doc_streaming(
         try:
             with obs_span("doc.generation", as_type="generation", model=provider.model,
                           metadata={"n_context_chunks": len(chunks)}) as gsp:
-                answer = await provider.complete(
-                    SYSTEM.format(context=context),
-                    [ChatMessage("user", question)],
-                    lang=lang,
-                )
+                doc_messages = [ChatMessage("user", question)]
+                if on_token is None:
+                    answer = await provider.complete(SYSTEM.format(context=context), doc_messages, lang=lang)
+                else:
+                    parts: list[str] = []
+                    async for token in provider.stream(SYSTEM.format(context=context), doc_messages, lang=lang):
+                        parts.append(token)
+                        try:
+                            await on_token(token)
+                        except Exception:  # noqa: BLE001 — a dead consumer must not lose the answer
+                            pass
+                    answer = "".join(parts)
                 gsp.set_output({"answer": redact(answer, capture=True)})
                 # deterministic citation check: every [n] must reference a
                 # provided source index (1..n)
