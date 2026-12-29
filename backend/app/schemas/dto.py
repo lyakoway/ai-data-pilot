@@ -77,3 +77,6 @@ class ChatResponse(BaseModel):
     tables_used: list[str] = []
     sources: list[dict[str, Any]] = []
     suggestions: list[str] = []
+    # Per-request token usage as reported by the provider (B1). None when no
+    # provider call reported usage (demo mode, or a provider without accounting).
+    usage: dict[str, Any] | None = None

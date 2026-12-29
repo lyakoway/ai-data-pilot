@@ -143,6 +143,21 @@ async def probe_model_version(model_id: str) -> dict[str, Any]:
 
 
 async def run_case(provider, question: str, schema: str, engine, datasource_id: str) -> dict[str, Any]:
+    """Wrap ``_run_case`` in a per-case usage collector (B1): the case row gains
+    ``prompt_tokens`` / ``completion_tokens`` / ``cached_prompt_tokens`` — None
+    when the provider did not report usage (never estimated)."""
+    from app.llm.usage import collect_usage
+
+    with collect_usage() as usage:
+        result = await _run_case(provider, question, schema, engine, datasource_id)
+    reported = usage.as_dict() or {}
+    result["prompt_tokens"] = reported.get("prompt_tokens")
+    result["completion_tokens"] = reported.get("completion_tokens")
+    result["cached_prompt_tokens"] = reported.get("cached_prompt_tokens")
+    return result
+
+
+async def _run_case(provider, question: str, schema: str, engine, datasource_id: str) -> dict[str, Any]:
     """Mirror of evaluate.run_sql_case that also records the generated SQL and
     the exact number of LLM calls. Same retry semantics as the Atlas agent."""
     t0 = time.perf_counter()
@@ -282,6 +297,9 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
                     "error": (run["error"] or "")[:160] or None,
                     "err_kind": run["err_kind"],
                     "generated_sql": (run["final_sql"] or "")[:500] or None,
+                    "prompt_tokens": run.get("prompt_tokens"),
+                    "completion_tokens": run.get("completion_tokens"),
+                    "cached_prompt_tokens": run.get("cached_prompt_tokens"),
                 })
                 if case.get("check", "result") == "result":
                     row["result_match"] = run["executed"] and actual_set == expected_set
@@ -390,6 +408,12 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
             "p99": pctl(lat, 99) if len(lat) >= 20 else None,
             "mean": round(statistics.mean(lat)) if lat else 0,
             "n_attempted": len(lat),
+        },
+        "tokens": {
+            "prompt": sum(r["prompt_tokens"] or 0 for r in rows_out if r.get("prompt_tokens")),
+            "completion": sum(r["completion_tokens"] or 0 for r in rows_out if r.get("completion_tokens")),
+            "cached_prompt": sum(r["cached_prompt_tokens"] or 0 for r in rows_out if r.get("cached_prompt_tokens")),
+            "cases_with_usage": sum(1 for r in rows_out if r.get("prompt_tokens") is not None),
         },
         "by_category": by_cat,
         "suite_wall_s": suite_wall_s,

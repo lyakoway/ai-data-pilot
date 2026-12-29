@@ -10,7 +10,9 @@ rewritable through SQL.
 - Tenant-scoped and fail-closed like the rest of the DB layer: ``record()``
   and ``list_events()`` refuse to run without a workspace.
 - No secrets and no content, by construction: values under password/secret/
-  token-like keys and sealed credential blobs become ``[REDACTED]``; any
+  token-like keys and sealed credential blobs become ``[REDACTED]`` (exact
+  exception: the B1 usage counters — prompt_tokens and friends — are numeric
+  and pass through); any
   string longer than MAX_VALUE_LEN is dropped, not truncated — a prompt, an
   answer or a document can never be parked in the log by accident.
 - Fail-open for infrastructure, strict for callers: a failed INSERT is logged
@@ -85,9 +87,23 @@ _SECRET_KEY_RE = re.compile(
     re.I,
 )
 
+# B1 token-accounting counters: numeric values whose names merely CONTAIN
+# "token". Exact keys only — the substring rule stays authoritative for
+# everything else (refresh_token, session_token, api_token, ...).
+_USAGE_COUNTER_KEYS = {
+    "prompt_tokens",
+    "completion_tokens",
+    "cached_prompt_tokens",
+    "total_tokens",
+    "llm_calls",
+}
+
 
 def _is_secret_key(key: Any) -> bool:
-    return bool(_SECRET_KEY_RE.search(str(key)))
+    k = str(key)
+    if k in _USAGE_COUNTER_KEYS:
+        return False
+    return bool(_SECRET_KEY_RE.search(k))
 
 
 def redact(value: Any) -> Any:

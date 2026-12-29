@@ -10,6 +10,7 @@ import httpx
 
 from app.config import get_settings
 from app.llm.base import ChatMessage
+from app.llm.usage import record_usage, usage_from_anthropic, usage_from_openai
 
 if TYPE_CHECKING:
     from openai import AsyncOpenAI
@@ -118,6 +119,11 @@ class OpenAIProvider:
             stream=True, temperature=0.2,
         )
         async for chunk in stream:
+            # usage frames (empty choices) carry the token accounting — read
+            # them BEFORE the empty-choices skip, they would never be seen
+            u = usage_from_openai(getattr(chunk, "usage", None))
+            if u:
+                record_usage(**u)
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta
@@ -148,10 +154,14 @@ class OpenAIProvider:
                 "user_msg": redact(messages[-1].content if messages else "", capture=True),
                 "n_messages": len(messages),
             },
-        ):
+        ) as sp:
             resp = await self._get_client().chat.completions.create(
                 model=self.model, messages=self._payload(system, messages), temperature=0.1
             )
+            u = usage_from_openai(getattr(resp, "usage", None))
+            if u:
+                record_usage(**u)
+                sp.set_metadata({"usage": u})
         return resp.choices[0].message.content or ""
 
 
@@ -207,6 +217,9 @@ class AnthropicProvider:
             temperature=0.1,
         )
         parts = [b.text for b in resp.content if getattr(b, "type", None) == "text"]
+        u = usage_from_anthropic(getattr(resp, "usage", None))
+        if u:
+            record_usage(**u)
         return "".join(parts)
 
 
@@ -249,6 +262,8 @@ class OllamaProvider:
                     if not line:
                         continue
                     data = json.loads(line)
+                    if data.get("done"):
+                        record_usage(data.get("prompt_eval_count") or 0, data.get("eval_count") or 0)
                     token = data.get("message", {}).get("content")
                     if token:
                         yield token
