@@ -174,7 +174,8 @@ on the free endpoint).
 **Built since the first handoff, with their own limits** (P1.3 envelope
 encryption, P1.4 audit log): the KEK lives in env, not a KMS (P2), and
 rotation is scripted but never rehearsed on a real deployment; the audit log
-has no read API, does not cover reads, scenario/feedback CRUD or aborted SSE
+is readable via `GET /api/audit` (tenant-scoped) but does not cover reads,
+scenario/feedback CRUD or aborted SSE
 streams, has no retention policy and no tamper-evidence chain (the DB-file
 owner can drop the triggers); audit rows carry no `user_id` until OIDC — and
 before it lands, decide how to store one in an append-only table
@@ -251,10 +252,11 @@ workspace and through the real startup path — a suite that only ever uses
 - "Design the SQLite→PostgreSQL+RLS migration (ADR-003) as an incremental
   plan where every step keeps the 361-test suite green; include replacing
   the audit log's SQLite triggers with REVOKE + a write-only role."
-- "The audit log (ADR-010) has no read API, no retention and no
-  tamper-evidence chain. Propose the smallest design for each (endpoint
-  scoped by workspace; retention as an explicit logged operator action;
-  hash chain) with tests, in the project's style."
+- "The audit log (ADR-010) has no retention and no
+  tamper-evidence chain. Propose the smallest design for each
+  (retention as an explicit logged operator action;
+  hash chain) with tests, in the project's style. The read API
+  (`GET /api/audit`) is done."
 - "Evaluate whether token-level SSE streaming can be added without
   breaking the existing step-event contract; sketch the route + tests."
 
