@@ -98,17 +98,22 @@ async def wait_server(client: httpx.AsyncClient, timeout_s: float = 60.0) -> Non
 
 
 async def one_request(client: httpx.AsyncClient, model: str, question: str,
-                      timeout_s: float) -> dict[str, Any]:
+                      timeout_s: float, stream_tokens: bool = False) -> dict[str, Any]:
     t0 = time.perf_counter()
     t_first_event: float | None = None
+    t_first_token: float | None = None
+    n_token_events = 0
     steps: list[dict[str, Any]] = []
     done_payload: dict[str, Any] | None = None
     error_event: dict[str, Any] | None = None
+    body: dict[str, Any] = {"message": question, "agent": "atlas", "model": model, "lang": "ru",
+                            "datasource_id": "ridego"}
+    if stream_tokens:
+        body["stream_tokens"] = True
     try:
         async with client.stream(
             "POST", "/api/chat/stream",
-            json={"message": question, "agent": "atlas", "model": model, "lang": "ru",
-                  "datasource_id": "ridego"},
+            json=body,
         ) as resp:
             event_name = ""
             data_buf: list[str] = []
@@ -124,6 +129,10 @@ async def one_request(client: httpx.AsyncClient, model: str, question: str,
                         t_first_event = time.perf_counter() - t0
                     if event_name == "step":
                         steps.append(payload)
+                    elif event_name == "token":
+                        n_token_events += 1
+                        if t_first_token is None:
+                            t_first_token = time.perf_counter() - t0
                     elif event_name == "done":
                         done_payload = payload
                     elif event_name == "error":
@@ -142,6 +151,8 @@ async def one_request(client: httpx.AsyncClient, model: str, question: str,
         "ok": done_payload is not None and error_event is None,
         "total_s": round(total, 3),
         "time_to_first_event_s": round(t_first_event, 3) if t_first_event is not None else None,
+        "time_to_first_token_s": round(t_first_token, 3) if t_first_token is not None else None,
+        "n_token_events": n_token_events,
         "n_steps": len(final_steps),
         "llm_steps": sum(1 for s in final_steps.values() if s.get("tool") in ("planner", "answer", "agent", "router", "source_router")),
         "sql_repairs": max(len(dbq) - 1, 0),
@@ -175,7 +186,8 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
                 for qkind, question in QUESTIONS:
                     kind_runs: list[dict[str, Any]] = []
                     for run_i in range(args.runs):
-                        r = await one_request(client, model, question, args.timeout)
+                        r = await one_request(client, model, question, args.timeout,
+                                              stream_tokens=args.stream_tokens)
                         r.update({"model": model, "question_kind": qkind, "run": run_i + 1})
                         kind_runs.append(r)
                         results.append(r)
@@ -206,6 +218,9 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
                 "total_s_p50": _p([r["total_s"] for r in ok], 50),
                 "total_s_mean": round(statistics.mean([r["total_s"] for r in ok]), 2) if ok else None,
                 "first_event_s_p50": _p([r["time_to_first_event_s"] for r in ok], 50),
+                "ttft_p50_s": _p([r.get("time_to_first_token_s") for r in ok], 50),
+                "ttft_p95_s": _p([r.get("time_to_first_token_s") for r in ok], 95),
+                "token_events_total": sum(r.get("n_token_events", 0) for r in sub),
                 "sql_repairs_total": sum(r.get("sql_repairs", 0) for r in sub),
                 "numeric_grounding_ok_share": round(
                     sum(1 for g in grounding if g) / len(grounding) * 100, 1
@@ -219,7 +234,9 @@ async def main_async(args: argparse.Namespace) -> dict[str, Any]:
         "git_rev": git_rev(),
         "server": "uvicorn (local subprocess), single worker",
         "note": ("time_to_first_event_s is the first agent-step SSE frame, NOT a model "
-                 "TTFT — the application streams steps, not tokens"),
+                 "TTFT — the application streams steps, not tokens; with --stream-tokens "
+                 "time_to_first_token_s/ttft_* measure the first ANSWER token "
+                 "(client-observed, external API — not self-inference latency)"),
         "questions": [{"kind": k, "text": q} for k, q in QUESTIONS],
         "runs_per_question": args.runs,
         "aggregate": agg_rows,
@@ -233,13 +250,16 @@ def main() -> None:
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--port", type=int, default=8017)
     parser.add_argument("--timeout", type=float, default=300.0)
+    parser.add_argument("--stream-tokens", action="store_true",
+                        help="send stream_tokens=true and measure time to the first ANSWER token")
     args = parser.parse_args()
     payload = asyncio.run(main_async(args))
     print("\n" + "=" * 64)
-    print("E2E aggregate (p50 total_s | p50 first_event_s | repairs | grounding)")
+    print("E2E aggregate (p50 total_s | p50 first_event_s | ttft p50 | repairs | grounding)")
     for a in payload["aggregate"]:
         print(f"  {a['model']:<22} {a['question_kind']:<8} ok {a['n_ok']}/{a['n']} "
               f"total p50={a['total_s_p50']}s first_event p50={a['first_event_s_p50']}s "
+              f"ttft p50={a['ttft_p50_s']}s "
               f"repairs={a['sql_repairs_total']} grounding={a['numeric_grounding_ok_share']}%")
     path = save_json("e2e_sse", payload)
     print(f"\nSaved → {path}")

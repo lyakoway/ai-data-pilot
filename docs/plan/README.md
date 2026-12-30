@@ -93,6 +93,19 @@ HF Space; работает ли Metal в Ollama сейчас (в октябре 
 - Docker и `psql` **нет** — PostgreSQL-интеграцию локально не проверить.
 - Ollama 0.31.2 установлен, сервер не запущен, локально есть `llama3.2`.
 - Python: `backend/.venv/bin/python` (3.13). Тесты — из каталога `backend/`.
+- **Локальный старт приложения требует `APP_KEK_V1`** (его нет в `backend/.env`):
+  lifespan регистрирует ClickHouse-playground и запечатывает креды — без KEK
+  старт падает с `MissingKekError`. Тесты этого не видят: `TestClient` без
+  контекст-менеджера не запускает lifespan. Для дыма `e2e_bench` (B3) —
+  **только** `APP_KEK_V1=<настоящий>`; подмена `DATA_DIR` + случайный KEK
+  опасна (см. следующую граблю) и 29.12 привела к отравленной строке в
+  `app.db`, которую пришлось удалить.
+- **Ловушка `DATA_DIR`:** поле `app_db_url`/`database_url` считаются от
+  константы `DATA_DIR` в модуле `config.py`, а не от поля `data_dir` —
+  переменная окружения `DATA_DIR` перемещает `data_dir`/`docs_dir`/
+  `exports_dir`, но SQLite-URL остаются указывать на настоящий
+  `backend/data/`. Дым B3 с подменой `DATA_DIR` писал аудит в настоящий
+  `app.db` (строки остались — append-only).
 - Модель эмбеддингов (fastembed, 240 МБ): 06.12 её файлы были удалены из кэша
   во временном каталоге ОС, и без единой правки кода набор показывал
   360 passed, 1 failed (`test_vector_mode_is_functional`). Модель скачана
