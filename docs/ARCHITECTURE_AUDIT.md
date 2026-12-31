@@ -55,7 +55,7 @@ Golden sets v1/v2 + `eval_sql_full.py` **импортирует внутренн
 | G3 | ~~**Пароли datasource в открытом виде**, интерполируются в DSN~~ **ЗАКРЫТО (P1.3, ADR-009)** | `app/core/crypto.py`, `app/db/datasources.py` | было: утечка БД = утечка credentials клиентов. Стало: AES-256-GCM envelope (KEK из env, DEK per workspace, AAD `ws:field`), fail-closed без ключа; DSN через `URL.create` (пароль percent-encoded); `tests/test_credentials_crypto.py` (24) |
 | G4 | ~~**RAG-корпус глобальный**: `get_chunks_for_search` берёт ВСЕ чанки без фильтра владельца~~ **ЗАКРЫТО (Stage 7, P0.2)** | `app/db/app_db.py` | было: прямой cross-tenant leak документов. Стало: `WHERE d.workspace_id = :ws`, fail-closed без workspace; `tests/test_tenancy.py::test_rag_retrieval_never_crosses_workspaces` |
 | G5 | **Аутентификации нет** — единое пространство; datasource id доступен любому | вся API-слой | нет изоляции по построению |
-| G6 | **Rate limiting нет** (наш 429-опыт: free-эндпоинт падает при конкурентности 5) | grep — middleware отсутствует | один тенант исчерпывает общий лимит провайдера |
+| G6 | ~~**Rate limiting нет** (наш 429-опыт: free-эндпоинт падает при конкурентности 5)~~ **ЗАКРЫТО (C2, ADR-012)** | `app/ratelimit.py`, LLM-route (chat, chat/stream, scenario run) | стало: token bucket per workspace (30/min + burst 10, env), 429 + Retry-After, audit `chat.rate_limited`; fail-open; `tests/test_ratelimit.py` (6) |
 | G7 | **История запросов не сохраняется** (нет chat_history) | `app/db/app_db.py` | продуктовая фича SaaS отсутствует |
 | G8 | Квоты только глобальные (upload 25 MB/50k строк) | `documents.py:18` | нет per-tenant лимитов |
 | G9 | Upload-пайплайн (parse→chunk→embed) синхронный в запросе | `documents.py` | длинные задачи блокируют воркер |

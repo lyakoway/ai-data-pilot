@@ -81,6 +81,17 @@ def tmp_engine(tmp_db: Path):
     return create_engine(f"sqlite:///{tmp_db}")
 
 
+@pytest.fixture(autouse=True)
+def _fresh_rate_limiter():
+    """The limiter is a process-global: without this reset, one test's chat
+    requests would drain the burst of the next test (C2)."""
+    from app import ratelimit
+
+    ratelimit.reset_for_testing()
+    yield
+    ratelimit.reset_for_testing()
+
+
 class FakeProvider:
     """Configurable async provider that returns scripted responses.
 

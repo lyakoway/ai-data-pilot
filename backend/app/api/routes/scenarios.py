@@ -6,6 +6,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.tenancy import TenantContext, require_tenant
+from app.ratelimit import require_chat_capacity
 
 from app import audit
 from app.agents.doc import run_doc
@@ -108,7 +109,7 @@ async def run_scenario(
     model: str = "mock",
     lang: str = "ru",
     body: ScenarioRunRequest | None = None,
-    ctx: TenantContext = Depends(require_tenant),
+    ctx: TenantContext = Depends(require_chat_capacity),
 ) -> ChatResponse:
     sc = app_db.get_scenario(scenario_id, ctx.workspace_id)
     if not sc:

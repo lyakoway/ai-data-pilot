@@ -83,6 +83,7 @@ RLS (ADR-003) is the accepted end-state.
 - Complex-question loop exhaustion (6 steps) → explicit refusal.
 - Missing KEK → datasource registration refused (503), engine build raises; a credential is never stored or read as plaintext (fail-closed — the opposite trade-off from the line below).
 - Audit write fails → logged and swallowed, the request proceeds (fail-open: an audit outage must not cost the user their work, ADR-010).
+- Rate limiter breaks → request passes (fail-open, same trade-off); a refused request answers 429 + Retry-After and is audited as `denied` (ADR-012).
 
 ## Known limits (honest)
 

@@ -65,6 +65,11 @@ class Settings(BaseSettings):
     # library default) gets purged, and the model then never reloads by itself.
     embeddings_cache_dir: Path = Path.home() / ".cache" / "fastembed" / "ai-data-pilot"
 
+    # Rate limiting on the LLM routes, per workspace (G6, ADR-012). Token
+    # bucket: rate/min + burst; 0 disables the limiter entirely (load tests).
+    ratelimit_chat_per_minute: float = 30.0
+    ratelimit_burst: int = 10
+
     # Optional pre-configured PostgreSQL analytics source.
     postgres_url: str | None = None
 

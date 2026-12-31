@@ -14,8 +14,9 @@ from app.agents.atlas import run_atlas_streaming
 from app.agents.router import route_agent
 from app.llm.usage import collect_usage
 from app.observability import mark_status, obs_span, obs_trace, redact, timing_ms
+from app.ratelimit import require_chat_capacity
 from app.schemas.dto import ChatRequest, ChatResponse
-from app.tenancy import TenantContext, require_tenant
+from app.tenancy import TenantContext
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
@@ -176,7 +177,7 @@ async def _run_agent(body: ChatRequest, msg: str, agent: str, on_step=None, data
 
 
 @router.post("/chat", response_model=ChatResponse)
-async def chat(body: ChatRequest, ctx: TenantContext = Depends(require_tenant)) -> ChatResponse:
+async def chat(body: ChatRequest, ctx: TenantContext = Depends(require_chat_capacity)) -> ChatResponse:
     msg = body.message.strip()
     if not msg:
         raise HTTPException(400, "Empty message")
@@ -241,7 +242,7 @@ def _sse(event: str, payload: dict[str, Any]) -> str:
 
 
 @router.post("/chat/stream")
-async def chat_stream(body: ChatRequest, ctx: TenantContext = Depends(require_tenant)) -> StreamingResponse:
+async def chat_stream(body: ChatRequest, ctx: TenantContext = Depends(require_chat_capacity)) -> StreamingResponse:
     """Streaming variant of /chat. Both agents stream execution-trace steps and
     finish with a ``done`` event carrying the full ChatResponse."""
     msg = body.message.strip()

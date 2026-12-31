@@ -98,7 +98,12 @@ self-hosted inference performance.
   row — refused attempts included (`status='denied'`). INSERT-only is enforced
   by the schema (SQLite triggers), writes are fail-open, and no secret,
   filename, prompt or answer can end up in the log ([ADR-010](
-  docs/ADR-010-append-only-audit-log.md)).
+  docs/ADR-010-append-only-audit-log.md)). The journal is readable via
+  `GET /api/audit` (tenant-scoped).
+- Rate limiting: per-workspace token bucket on the LLM routes (chat, chat
+  stream, scenario run) — 30/min + burst 10, honest `Retry-After`, `429`
+  audited as `denied`; the limiter is fail-open ([ADR-012](
+  docs/ADR-012-rate-limiting.md)).
 - Observability: Langfuse adapter, redaction by default (sha256+length),
   `SafeObservation` — instrumentation can never break a request.
 
